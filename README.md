@@ -7,7 +7,7 @@ relay between KStars and your browser. KStars thinks it is talking to
 `ekoslive.com`; in reality the traffic never leaves your LAN. Nothing is sent
 to the cloud, and no account is required.
 
-Three crates make it up:
+Four crates make it up:
 
 - **`junos-server`** — the relay. KStars connects *into* it; browsers connect
   to it; it also serves the compiled frontend.
@@ -16,6 +16,9 @@ Three crates make it up:
 - **`junos-guider`** — an optional autoguider, a Rust port of PHD2 that Ekos
   drives like PHD2 and the Guide tab drives directly (see
   [below](#junos-guider-the-built-in-autoguider)).
+- **`junos-sched`** — Junos' own scheduler: a pure engine the server runs
+  through the night, plus the plan model and astronomy math the browser app
+  shares.
 
 ## Features
 
@@ -58,6 +61,15 @@ order:
   height over the night and whether a long session stays above your minimum
   altitude. A **Startup & shutdown** sub-tab designs what runs before and
   after the night (see [below](#startup--shutdown-procedures)).
+  The **Junos** mode swaps Ekos' Scheduler for Junos' own, which runs in the
+  server with no browser open: each job an ordered list of optional steps
+  (Track, Align, Focus, Guide, Capture, park, cap, wait) with its own retry
+  and recovery policy, guiding through Ekos or junos-guider directly,
+  calibration jobs that need no sky, a calibration library that shoots only
+  the darks and bias it lacks (also in idle time), and panel, wall and sky
+  flats. It keeps its plan, progress and log in `~/.junos-scheduler/` and
+  resumes after a restart within the same night. Only one of the two
+  schedulers runs at a time.
 - **Mosaic** — plan a mosaic (grid, overlap, position angle) and **Send to
   Scheduler** to import every tile as a job. Its center can be picked on the
   sky map.
@@ -154,7 +166,7 @@ Other recipes:
 
 ```bash
 just build        # release build only, no run
-just check        # fast typecheck of both crates
+just check        # fast typecheck of the crates
 just dev-wasm     # `trunk watch` for the frontend
 just dev-server   # `cargo run -p junos-server`
 just gen-cert     # regenerate the self-signed TLS cert in .certs/
@@ -442,7 +454,9 @@ adds a handful of local HTTP APIs the browser cannot do on its own: the
 captures-folder browser (`/api/files/*`), FITS thumbnailing, star detection
 on focus frames, the offline sky map (`/api/skymap/*`), and
 launching KStars, PHD2 or junos-guider on the host, or powering it off
-(`/api/apps/*`).
+(`/api/apps/*`). The one part that speaks Ekos Live itself is the internal
+scheduler: it reads KStars' messages as they pass and sends KStars its own
+commands, as a browser would.
 
 ## Repository layout
 
@@ -450,6 +464,8 @@ launching KStars, PHD2 or junos-guider on the host, or powering it off
 - **`junos-web/`** — the Leptos + WebGPU browser app. Binary star and
   deep-sky catalogs live in `junos-web/public/`.
 - **`junos-guider/`** — the PHD2-compatible autoguider daemon.
+- **`junos-sched/`** — the internal scheduler's engine, plan model, `.esq`
+  writer and astronomy math (a library, no I/O).
 - **`scripts/`** — `gen_dso_catalog.py` builds the deep-sky catalog;
   `fetch_skymap.py` mirrors the DSS2 sky map and the Milky Way panorama.
 - **`packaging/`** — Arch Linux package, portable tarball, and CI notes.
@@ -464,9 +480,9 @@ launching KStars, PHD2 or junos-guider on the host, or powering it off
 
 ## Packaging & CI
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) typechecks the three
-  crates, checks the translations and runs the server and guider tests on
-  every push and pull request (`just check` plus `just test`).
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) typechecks the four
+  crates, checks the translations and runs the server, guider and scheduler
+  tests on every push and pull request (`just check` plus `just test`).
 - [`.github/workflows/release.yml`](.github/workflows/release.yml) builds the
   portable tarball and the Arch package for x86_64 and aarch64 — natively on
   both, no emulation — and attaches them to a GitHub Release. Trigger it by
