@@ -138,8 +138,9 @@ enum Phase {
     /// The recovery entries before a retry, `list[idx]` running until its
     /// kind's default timeout.
     Recover { idx: usize, list: Vec<Recovery>, run: StepRun, until: Option<i64> },
-    /// `on_fail: park_and_wait`: parking, then waiting.
-    ParkWait { park: Option<MountRun>, wait_ms: i64, until: Option<i64> },
+    /// `on_fail: park_and_wait`: parking (until `park_until` at most, the
+    /// Park step's default timeout), then waiting.
+    ParkWait { park: Option<MountRun>, park_until: i64, wait_ms: i64, until: Option<i64> },
 }
 
 /// The job being run.
@@ -250,7 +251,8 @@ impl Engine {
             last_state: String::new(),
             last_pub: i64::MIN,
         };
-        e.plan_changed();
+        // A plan that failed to load is empty: its jobs' progress stays.
+        e.plan_changed(false);
         e
     }
 
@@ -376,6 +378,12 @@ impl Engine {
             self.ks("get_profiles", json!({}));
             self.ks("get_states", json!({}));
             self.ks("artificial_horizon_get", json!({}));
+            // A park under way starts over: the new session knows nothing
+            // of the mount yet, and the old one may have lost the command.
+            if let Some(sd) = &mut self.shutdown {
+                sd.sent = None;
+                sd.probed = false;
+            }
             if self.run == RunState::Suspended {
                 // Capture may have run on without us: its frames are not
                 // counted, and a load must not land on a busy queue.
@@ -451,10 +459,15 @@ impl Engine {
             "start" => self.start(),
             "stop" => {
                 if !matches!(self.run, RunState::Idle | RunState::Stopped) {
+                    // A safe park goes on until the mount says Parked.
+                    let parking = self.run == RunState::SafeParked;
                     self.stop_capture();
                     self.deactivate(JobStatus::Idle, true);
-                    self.shutdown = None;
+                    if !parking {
+                        self.shutdown = None;
+                    }
                     self.susp = None;
+                    self.st.intent = Intent::Stopped;
                     self.set_run(RunState::Stopped, "stopped by the user");
                     self.log(LogLevel::Info, None, None, "stop", "run stopped");
                 }
@@ -513,6 +526,8 @@ impl Engine {
                 p.status = JobStatus::Idle;
             }
         }
+        // The rig was seen to; the last run's abort streak is over.
+        self.st.consecutive_aborts = 0;
         self.shutdown = None;
         self.go(RunState::Running);
         self.log(LogLevel::Info, None, None, "start", "run started");
@@ -592,21 +607,26 @@ impl Engine {
         }
         new.rev = self.plan.rev + 1;
         self.plan = new;
-        self.plan_changed();
+        self.plan_changed(true);
         self.plan_dirty = true;
         self.plan_pub = true;
         self.log(LogLevel::Info, None, None, "plan_saved", format!("plan saved (rev {})", self.plan.rev));
         self.reply(req, vec![]);
     }
 
-    fn plan_changed(&mut self) {
+    /// The plan is new; `prune` drops the progress of the jobs it no longer
+    /// has (a save, not a start: a plan.json that failed to load would wipe
+    /// every job's counts).
+    fn plan_changed(&mut self, prune: bool) {
         self.invalid = validate(&self.plan)
             .into_iter()
             .filter(|i| i.level == Level::Error)
             .filter_map(|i| i.job)
             .collect();
-        let ids: BTreeSet<&str> = self.plan.jobs.iter().map(|j| j.id.as_str()).collect();
-        self.st.jobs.retain(|id, _| ids.contains(id.as_str()));
+        if prune {
+            let ids: BTreeSet<&str> = self.plan.jobs.iter().map(|j| j.id.as_str()).collect();
+            self.st.jobs.retain(|id, _| ids.contains(id.as_str()));
+        }
         for job in &self.plan.jobs {
             self.st.jobs.entry(job.id.clone()).or_default().align(&job.frames);
         }
@@ -775,12 +795,19 @@ impl Engine {
                 }
                 (Tag::Recover, res)
             }
-            Phase::ParkWait { park, wait_ms, until } => {
+            Phase::ParkWait { park, park_until, wait_ms, until } => {
                 if let Some(p) = park {
+                    if cx.now >= *park_until {
+                        return (Tag::ParkWait, Fail::step("timeout", "the mount did not park"));
+                    }
                     match p.on(cx, ev) {
                         Res::Done => {
                             *park = None;
                             *until = Some(cx.now + *wait_ms);
+                            // Kept with the job: a KStars drop or a restart
+                            // drops the phase, not the wait.
+                            cx.prog.cooldown_until = Some(cx.wall + *wait_ms);
+                            *cx.dirty = true;
                             (Tag::ParkWait, Res::Pending)
                         }
                         r => (Tag::ParkWait, r),
@@ -877,12 +904,21 @@ impl Engine {
             OnFail::AbortJob { cooldown_min } => self.abort_job(cooldown_min, f),
             OnFail::ParkAndWait { min } => {
                 self.stop_capture();
-                if self.count_abort(&f) {
-                    self.log(LogLevel::Warn, Some(&job), Some(step), "park_and_wait", format!("parking, then again in {min} min"));
-                    self.with_cx(|cx, a| {
-                        a.phase = Phase::ParkWait { park: Some(MountRun::start(true, cx)), wait_ms: min as i64 * 60_000, until: None };
-                    });
+                if !self.count_abort(&f) {
+                    return;
                 }
+                // Aborted too often: not again tonight.
+                if self.st.jobs.get(&job).is_some_and(|p| p.status == JobStatus::Aborted) {
+                    return self.deactivate(JobStatus::Aborted, true);
+                }
+                self.log(LogLevel::Warn, Some(&job), Some(step), "park_and_wait", format!("parking, then again in {min} min"));
+                let park_ms = Policy::default_for(&StepKind::Park).timeout_s as i64 * 1000;
+                let wait_ms = min as i64 * 60_000;
+                self.with_cx(|cx, a| {
+                    cx.prog.cooldown_until = Some(cx.wall + wait_ms);
+                    *cx.dirty = true;
+                    a.phase = Phase::ParkWait { park: Some(MountRun::start(true, cx)), park_until: cx.now + park_ms, wait_ms, until: None };
+                });
             }
             OnFail::Stop => {
                 if let Some(p) = self.st.jobs.get_mut(&job) {

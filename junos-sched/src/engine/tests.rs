@@ -572,3 +572,139 @@ fn wait_and_open_cap_steps() {
     assert_eq!(h.state()["active"]["kind"], "capture");
     h.run_batch();
 }
+
+#[test]
+fn a_stop_is_kept_over_a_restart() {
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.run_batch();
+    h.control("stop", None);
+    assert_eq!(h.e.persisted().intent, Intent::Stopped);
+    let mut h2 = H::with(darks(5), Some(h.e.persisted().clone()));
+    h2.now = h.now + 60_000;
+    h2.online();
+    h2.advance(5);
+    assert_eq!(h2.state()["run"], "idle");
+    assert!(!types(&h2.sent()).contains(&"capture_stop".to_string()), "the user's own capture is left alone");
+
+    // From Paused too.
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.control("pause", None);
+    h.control("stop", None);
+    assert_eq!(h.e.persisted().intent, Intent::Stopped);
+}
+
+#[test]
+fn a_safe_park_starts_over_after_a_kstars_drop() {
+    let mut h = H::new(darks_with(3, final_fail(OnFail::Stop)));
+    started(&mut h);
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.run_batch();
+    h.capture("Aborted");
+    assert!(types(&h.sent()).contains(&"mount_park".to_string()));
+    h.advance(15);
+    h.input(Input::KsAttached(false));
+    h.advance(45);
+    h.take();
+    h.input(Input::KsAttached(true));
+    h.ks("new_connection_state", json!({"connected": true, "online": true}));
+    assert!(types(&h.sent()).contains(&"mount_park".to_string()), "parked again on the new session");
+    h.advance(15);
+    h.ks("new_mount_state", json!({"status": "Parked"}));
+    assert!(!h.e.persisted().log.iter().any(|l| l.code == "no_mount"));
+    assert!(h.e.persisted().log.iter().any(|l| l.code == "parked"));
+}
+
+#[test]
+fn a_stop_while_safe_parked_still_parks() {
+    let mut h = H::new(darks_with(3, final_fail(OnFail::Stop)));
+    started(&mut h);
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.run_batch();
+    h.capture("Aborted");
+    h.take();
+    h.control("stop", None);
+    assert_eq!(h.state()["run"], "stopped");
+    h.advance(120);
+    assert!(types(&h.sent()).contains(&"mount_park".to_string()));
+}
+
+#[test]
+fn park_and_wait_respects_the_abort_limit() {
+    let mut p = darks_with(3, final_fail(OnFail::ParkAndWait { min: 1 }));
+    p.settings.max_aborts_per_job = 1;
+    let mut h = H::new(p);
+    started(&mut h);
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.run_batch();
+    h.capture("Aborted");
+    assert_eq!(job(&h)["status"], "aborted");
+    assert!(h.state()["active"].is_null());
+    assert!(!h.e.persisted().log.iter().any(|l| l.code == "park_and_wait"));
+    // Nothing left: the night ends (with its own park).
+    assert_eq!(h.state()["run"], "stopped");
+}
+
+#[test]
+fn a_park_that_never_ends_safe_parks() {
+    let mut h = H::new(darks_with(3, final_fail(OnFail::ParkAndWait { min: 1 })));
+    started(&mut h);
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.run_batch();
+    h.capture("Aborted");
+    h.ks("new_mount_state", json!({"status": "Parking"}));
+    h.ks("new_mount_state", json!({"status": "Idle"}));
+    h.advance(299);
+    assert!(h.state()["active"].is_object());
+    h.advance(1);
+    assert_eq!(h.state()["run"], "safe_parked");
+}
+
+#[test]
+fn park_and_wait_outlives_a_kstars_drop() {
+    let mut h = H::new(darks_with(3, final_fail(OnFail::ParkAndWait { min: 30 })));
+    started(&mut h);
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.run_batch();
+    h.capture("Aborted");
+    h.ks("new_mount_state", json!({"status": "Parked"}));
+    h.advance(60);
+    h.input(Input::KsAttached(false));
+    h.advance(60);
+    h.online();
+    h.take();
+    h.advance(5);
+    assert_eq!(job(&h)["why_not"], "cooling");
+    assert!(!h.take().iter().any(|o| matches!(o, Out::WriteFile { .. })));
+    h.advance(28 * 60);
+    h.run_batch();
+}
+
+#[test]
+fn a_start_forgets_the_abort_streak() {
+    let mut p = darks_with(3, final_fail(OnFail::AbortJob { cooldown_min: 0 }));
+    p.settings.max_consecutive_aborts = 2;
+    p.settings.max_aborts_per_job = 9;
+    let mut h = H::new(p);
+    started(&mut h);
+    for _ in 0..2 {
+        h.run_batch();
+        h.capture("Aborted");
+    }
+    assert_eq!(h.state()["run"], "safe_parked");
+    assert_eq!(h.control("start", None)["ok"], true);
+    assert_eq!(h.e.persisted().consecutive_aborts, 0);
+    h.run_batch();
+    h.capture("Aborted");
+    assert_eq!(h.state()["run"], "running", "one abort is not a streak");
+}
+
+#[test]
+fn a_plan_that_failed_to_load_keeps_the_progress() {
+    let mut saved = Persisted::default();
+    saved.jobs.insert("cal".into(), JobProgress { done: vec![2], ..JobProgress::default() });
+    let mut h = H::with(Plan::default(), Some(saved));
+    h.input(Input::Tick);
+    assert_eq!(h.e.persisted().jobs["cal"].done, vec![2]);
+}
