@@ -195,6 +195,9 @@ impl CaptureRun {
     fn batch_done(&mut self, cx: &mut Cx) -> Res {
         self.count(cx, self.planned);
         *cx.good_batch = true;
+        if matches!(cx.job.frames[self.row].kind, FrameKind::Dark | FrameKind::Bias) {
+            *cx.cap_closed = true;
+        }
         cx.note(LogLevel::Info, "batch_done", format!("row {}: {} frames", self.row + 1, cx.prog.done[self.row]));
         let light = cx.job.frames[self.row].kind == FrameKind::Light;
         if light && self.junos.as_mut().is_some_and(|j| j.between(cx)) {

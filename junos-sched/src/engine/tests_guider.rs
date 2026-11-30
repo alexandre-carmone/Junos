@@ -537,6 +537,8 @@ fn a_kstars_drop_while_held_restarts_the_job_from_its_first_step() {
     h.advance(60);
     h.take();
     h.online();
+    // get_states' answer.
+    h.ks("new_guide_state", json!({"status": "Idle"}));
     // The pointing is unknown after the drop: Focus first, not Guide.
     assert_eq!(h.step_kind(), "focus");
     assert!(types(&h.sent()).contains(&"focus_start".to_string()));

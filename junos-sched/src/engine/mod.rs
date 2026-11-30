@@ -92,6 +92,9 @@ const LINK_ALERT_MS: i64 = 5 * 60_000;
 const PARK_RETRY_MS: i64 = 2 * 60_000;
 /// The cooldown of a job whose steps ended with frames left.
 const LEFT_COOLDOWN_MIN: u32 = 20;
+/// A job start waits this long at most for the cap's state and, after KStars
+/// came back, for the module states.
+const PREPARE_MS: i64 = 10_000;
 /// A meridian flip still under way after this is stuck: the step clock runs
 /// again and the active step fails.
 const FLIP_STUCK_MS: i64 = 30 * 60_000;
@@ -168,6 +171,11 @@ enum Phase {
     Run(StepRun),
     /// Before a retry.
     Delay { until: i64 },
+    /// Before the job's first step (`first`), `until` at most: the reply to
+    /// the job start's `CAP_PARK` query (`cap`: the device and `prop_seq`
+    /// when it went out) and, after KStars came back, the module states
+    /// (`states`: the guide state known again).
+    Prepare { first: usize, cap: Option<(String, u64)>, states: bool, until: i64 },
     /// The recovery entries before a retry, `list[idx]` running until its
     /// kind's default timeout.
     Recover { idx: usize, list: Vec<Recovery>, run: StepRun, until: Option<i64> },
@@ -238,6 +246,10 @@ pub struct Engine {
     out:        Vec<Out>,
     notes:      Vec<(LogLevel, &'static str, String)>,
     good_batch: bool,
+    /// A darks or bias batch ended (`Cx::cap_closed`).
+    cap_closed: bool,
+    /// KStars came back: the next job start waits for the module states.
+    reentry:    bool,
     /// A batch ended: check the running job's constraints.
     recheck:    bool,
     /// The last minute's check (`select::check`).
@@ -288,6 +300,8 @@ impl Engine {
             out: Vec::new(),
             notes: Vec::new(),
             good_batch: false,
+            cap_closed: false,
+            reentry: false,
             recheck: false,
             last_check: 0,
             fresh: Vec::new(),
@@ -459,9 +473,11 @@ impl Engine {
                 sd.sent = None;
                 sd.probed = false;
             }
-            // Whether each rig's cap is closed, for the first sky step.
+            // Whether each rig's cap is closed, for the first sky step; its
+            // changes pushed from now on (Ekos closes it for darks itself).
             let caps: BTreeSet<String> = self.plan.rigs.iter().filter_map(|r| r.cap.clone()).collect();
             for cap in caps {
+                self.ks("device_property_subscribe", json!({"device": cap, "properties": ["CAP_PARK"]}));
                 self.ks("device_property_get", json!({"device": cap, "property": "CAP_PARK"}));
             }
             if self.run == RunState::Suspended {
@@ -480,6 +496,7 @@ impl Engine {
                     self.run = prev;
                     self.reason_code = "";
                     self.reason.clear();
+                    self.reentry = true;
                     self.log(LogLevel::Info, None, None, "link_back", "KStars is back: the run goes on");
                 }
             }
@@ -826,13 +843,22 @@ impl Engine {
         if !tracks {
             self.stop_guider();
         }
-        // Whether the cap is closed, for the sky steps to open it.
-        let cap = filler::job_in(&self.fill, &self.plan, id)
+        // Whether the cap is closed, for the sky steps to open it: a job
+        // under the sky waits for the answer (Ekos may have closed it for
+        // the last darks); and after KStars came back, a job that stops
+        // guiding or reads it waits for the module states.
+        let (seq0, states) = (self.world.prop_seq, std::mem::take(&mut self.reentry));
+        let job = filler::job_in(&self.fill, &self.plan, id);
+        let sky = job.is_some_and(|j| j.frames.iter().any(|f| f.kind == FrameKind::Light || flats::is_sky_frame(f)));
+        let guides = job.is_some_and(|j| j.steps.iter().any(|s| matches!(s.kind, StepKind::Track | StepKind::Align | StepKind::Guide)));
+        let cap = job
             .and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig))
             .and_then(|r| r.cap.clone());
-        if let Some(cap) = cap {
+        if let Some(cap) = &cap {
             self.ks("device_property_get", json!({"device": cap, "property": "CAP_PARK"}));
         }
+        let cap = cap.filter(|_| sky).map(|c| (c, seq0));
+        let states = states && guides;
         self.active = Some(Active {
             job:     id.to_string(),
             step:    0,
@@ -843,7 +869,14 @@ impl Engine {
             lost:    false,
         });
         let first = self.held_step(id);
-        self.start_step(first);
+        if cap.is_none() && !states {
+            return self.start_step(first);
+        }
+        let until = self.clock() + PREPARE_MS;
+        if let Some(a) = &mut self.active {
+            a.step = first;
+            a.phase = Phase::Prepare { first, cap, states, until };
+        }
     }
 
     // ── Steps and their policy ─────────────────────────────────────────
@@ -871,6 +904,7 @@ impl Engine {
                 notes: &mut self.notes,
                 dirty: &mut self.dirty,
                 good_batch: &mut self.good_batch,
+                cap_closed: &mut self.cap_closed,
                 guide_lost: self.guide_lost,
                 user_stop: self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS),
                 rpc_seq: &mut self.rpc_seq,
@@ -880,6 +914,11 @@ impl Engine {
         };
         for (level, code, text) in std::mem::take(&mut self.notes) {
             self.log(level, Some(&job_id), Some(step), code, text);
+        }
+        if std::mem::take(&mut self.cap_closed) {
+            if let Some(cap) = self.active_job().and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig)).and_then(|r| r.cap.clone()) {
+                self.world.mark_cap_closed(&cap);
+            }
         }
         if std::mem::take(&mut self.good_batch) {
             self.recheck = true;
@@ -957,6 +996,11 @@ impl Engine {
                 (Tag::Run, res)
             }
             Phase::Delay { until } => (Tag::Delay, if cx.now >= *until { Res::Done } else { Res::Pending }),
+            Phase::Prepare { cap, states, until, .. } => {
+                let ready = cap.as_ref().is_none_or(|(c, seq)| cx.world.cap_since(c, *seq))
+                    && (!*states || !cx.world.guide.is_empty());
+                (Tag::Prepare, if ready || cx.now >= *until { Res::Done } else { Res::Pending })
+            }
             Phase::Recover { run, until, .. } => {
                 let res = if until.is_some_and(|t| cx.now >= t) {
                     Fail::step("timeout", "the recovery took too long")
@@ -1024,6 +1068,12 @@ impl Engine {
             (Tag::Run, Res::Done) => self.step_done(false),
             (Tag::Run, Res::Fail(f)) => self.step_failed(f),
             (Tag::Delay, _) => self.next_recovery(0),
+            (Tag::Prepare, _) => {
+                if let Some(Phase::Prepare { first, .. }) = self.active.as_ref().map(|a| &a.phase) {
+                    let first = *first;
+                    self.start_step(first);
+                }
+            }
             (Tag::Recover, Res::Done) => {
                 let idx = match &self.active.as_ref().map(|a| &a.phase) {
                     Some(Phase::Recover { idx, .. }) => *idx,
@@ -1439,6 +1489,7 @@ impl Engine {
                     (run.until().or(timeout), run.detail(&self.world), false)
                 }
                 Phase::Delay { until } => (Some(*until), ("retry_wait", String::new()), false),
+                Phase::Prepare { until, .. } => (Some(*until), ("preparing", String::new()), false),
                 Phase::Recover { list, idx, run, until } => {
                     (run.until().or(*until), ("recovery", recovery_name(&list[*idx])), true)
                 }
@@ -1524,6 +1575,7 @@ impl Engine {
 enum Tag {
     Run,
     Delay,
+    Prepare,
     Recover,
     ParkWait,
 }

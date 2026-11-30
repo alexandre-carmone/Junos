@@ -322,6 +322,21 @@ impl World {
         Some((self.ra0?, self.de0?))
     }
 
+    /// Ekos closed `cap` itself before darks or bias (pitfall 11's
+    /// `checkDarksCoverReady`): noted as a `CAP_PARK` reply would be, in case
+    /// KStars pushes none.
+    pub fn mark_cap_closed(&mut self, cap: &str) {
+        self.prop_seq += 1;
+        let p = serde_json::json!({"device": cap, "name": "CAP_PARK", "state": 1,
+            "switches": [{"name": "PARK", "state": 1}, {"name": "UNPARK", "state": 0}]});
+        self.props.insert((cap.to_string(), "CAP_PARK".to_string()), (self.prop_seq, p));
+    }
+
+    /// A `CAP_PARK` of `cap` came after `seq`.
+    pub fn cap_since(&self, cap: &str, seq: u64) -> bool {
+        self.props.get(&(cap.to_string(), "CAP_PARK".to_string())).is_some_and(|(s, _)| *s > seq)
+    }
+
     /// The rig's dust cap says it is parked (closed).
     pub fn cap_closed(&self, cap: &str) -> bool {
         self.props.get(&(cap.to_string(), "CAP_PARK".to_string())).is_some_and(|(_, p)| {

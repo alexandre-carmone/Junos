@@ -6,7 +6,9 @@
 //! Align, Focus and Guide in `sky.rs`, Guide with junos-guider in
 //! `guider.rs`. Align, Focus, Guide and a light
 //! Capture open the rig's dust cap first when KStars says it is closed (a
-//! flats batch leaves it so, CLAUDE.md pitfall 11).
+//! flats or darks batch leaves it so, CLAUDE.md pitfall 11): a light job's
+//! start asks and waits up to 10 s for the answer, and a darks batch marks
+//! the cap closed in case none comes.
 //!
 //! Times in a step are the engine's step clock (`Cx::now`), which stands
 //! still during a meridian flip; `Cx::wall` is the real time.
@@ -94,6 +96,8 @@ pub struct Cx<'a> {
     pub dirty:      &'a mut bool,
     /// A capture batch completed: the abort streak ends.
     pub good_batch: &'a mut bool,
+    /// A darks or bias batch completed on a rig with a cap: Ekos closed it.
+    pub cap_closed: &'a mut bool,
     /// When Ekos' guiding last aborted or failed calibration on its own
     /// (step clock).
     pub guide_lost: Option<i64>,

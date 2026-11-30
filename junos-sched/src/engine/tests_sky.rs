@@ -432,12 +432,89 @@ fn a_closed_cap_opens_before_the_sky() {
     h.online();
     let cap = |state: i64, unpark: i64| json!({"device": "Flip Flat", "name": "CAP_PARK", "state": state,
         "switches": [{"name": "PARK", "state": 1 - unpark}, {"name": "UNPARK", "state": unpark}]});
-    h.ks("device_property_get", cap(1, 0));
+    h.ks("device_property_get", cap(1, 1));
     h.go();
+    // The job start asks again, and waits for the answer.
+    let sent = h.sent();
+    assert!(find(&sent, "device_property_get").is_some() && find(&sent, "focus_start").is_none());
+    assert_eq!(h.state()["active"]["detail"], "preparing");
+    h.ks("device_property_get", cap(1, 0));
     let sent = h.sent();
     assert!(find(&sent, "device_property_set").is_some());
     assert!(find(&sent, "focus_start").is_none());
     h.ks("device_property_get", cap(1, 1));
     assert!(types(&h.sent()).contains(&"focus_start".to_string()));
     assert_eq!(h.kind(), "focus");
+}
+
+/// A cap's `CAP_PARK`: closed (`PARK` on) or open.
+fn cap_park(closed: bool) -> Value {
+    let (p, u) = if closed { (1, 0) } else { (0, 1) };
+    json!({"device": "Flip Flat", "name": "CAP_PARK", "state": 1,
+           "switches": [{"name": "PARK", "state": p}, {"name": "UNPARK", "state": u}]})
+}
+
+/// Darks, then a light job aligning first; the rig has a cap, open.
+fn darks_then_align() -> H {
+    let mut p = light(vec![StepKind::Align, StepKind::Capture], 2);
+    p.rigs[0].cap = Some("Flip Flat".into());
+    let mut darks = p.jobs[0].clone();
+    darks.id = "darks".into();
+    darks.target = None;
+    darks.steps = vec![Step::new(StepKind::Capture)];
+    darks.frames = vec![Frame { kind: FrameKind::Dark, exposure: 10.0, count: 1, ..Frame::default() }];
+    p.jobs.insert(0, darks);
+    let mut h = H::new(p);
+    h.online();
+    let sent = h.sent();
+    assert!(find(&sent, "device_property_subscribe").is_some_and(|m| m["payload"]["properties"] == json!(["CAP_PARK"])));
+    h.ks("device_property_get", cap_park(false));
+    h.mount("Tracking");
+    h.at(RA_H * 15.0, DEC);
+    h.go();
+    h.run_batch();
+    h.seqv(1, 1);
+    h.capture("Complete");
+    assert_eq!(h.state()["active"]["job"], "cal");
+    h
+}
+
+#[test]
+fn a_cap_closed_for_darks_opens_before_the_next_align() {
+    // KStars answers the start's query: closed (Ekos closed it for the darks).
+    let mut h = darks_then_align();
+    assert!(types(&h.sent()).contains(&"device_property_get".to_string()));
+    h.ks("device_property_get", cap_park(true));
+    let t = types(&h.sent());
+    assert!(t.contains(&"device_property_set".to_string()), "{t:?}");
+    h.ks("device_property_get", cap_park(false));
+    h.advance(8);
+    let t = types(&h.sent());
+    assert!(t.contains(&"align_solve".to_string()), "{t:?}");
+
+    // No answer: after 10 s the darks' closed cap is assumed.
+    let mut h = darks_then_align();
+    h.take();
+    h.advance(9);
+    assert!(!types(&h.sent()).contains(&"device_property_set".to_string()));
+    h.advance(1);
+    assert!(types(&h.sent()).contains(&"device_property_set".to_string()));
+}
+
+#[test]
+fn back_from_a_drop_the_first_step_waits_for_the_states() {
+    let mut h = H::new(light(vec![StepKind::Track, StepKind::Capture], 2));
+    h.online();
+    h.mount("Tracking");
+    h.at(100.0, 10.0);
+    h.go();
+    h.input(Input::KsAttached(false));
+    h.take();
+    h.online();
+    assert!(!types(&h.sent()).contains(&"mount_goto_rade".to_string()), "not before get_states' answer");
+    // Ekos' guiding is on: stopped before the slew.
+    h.guide("Guiding");
+    let t = types(&h.sent());
+    let (stop, goto) = (t.iter().position(|m| m == "guide_stop"), t.iter().position(|m| m == "mount_goto_rade"));
+    assert!(stop.is_some() && stop < goto, "{t:?}");
 }
