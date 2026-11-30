@@ -309,6 +309,19 @@ fn light_batches_of_dither_every_with_a_dither_between() {
 }
 
 #[test]
+fn a_browser_stopping_or_pausing_junos_guider_pauses_the_run() {
+    for event in ["GuidingStopped", "Paused"] {
+        let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5));
+        h.run_batch();
+        h.seqv(1, 5);
+        h.input(Input::UserStop("junos-guider stop_capture".into()));
+        h.gev(event, json!({}));
+        assert_eq!(h.state()["run"], "paused", "{event}");
+        assert_eq!(h.state()["reason_code"], "browser_stop");
+    }
+}
+
+#[test]
 fn three_failed_dithers_in_a_row_guide_again() {
     let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 6, 1));
     h.shoot();

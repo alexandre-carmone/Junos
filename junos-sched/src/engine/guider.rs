@@ -281,7 +281,8 @@ enum CapPhase {
 /// - During a light batch, guiding lost — an unexpected `GuidingStopped`,
 ///   or not guiding (`StarLost`, an app state other than Guiding) for 30 s
 ///   — fails the batch `guide_lost`, which runs the policy's
-///   `on_guide_lost` before the retry, as with Ekos.
+///   `on_guide_lost` before the retry, as with Ekos. A stop or a pause from a
+///   browser's guide tab (the relay's `Input::UserStop`) pauses the run.
 /// - A meridian flip (Ekos' own, unguided): status 4 (running) stops
 ///   junos-guider, 5 (completed) stops Capture, guides again and reloads
 ///   the frames left.
@@ -380,6 +381,10 @@ impl JunosCap {
         }
         match ev {
             Some(Ev::GuiderEvent { name, .. }) => match name.as_str() {
+                // A pause from a browser's guide tab (`Input::UserStop`).
+                "Paused" if cx.user_stop => {
+                    return Some(Res::Pause("browser_stop", "junos-guider was paused from a browser".into()));
+                }
                 "GuidingStopped" if !cx.expected("guider") => {
                     return Some(Fail::step("guide_lost", "junos-guider stopped guiding"));
                 }

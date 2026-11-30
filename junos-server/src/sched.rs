@@ -52,6 +52,10 @@ pub const SCHED_PREFIX: &str = "junos_sched_";
 /// after one is the user's, and pauses the run instead of retrying.
 const USER_STOPS: &[&str] = &["capture_stop", "focus_stop", "align_stop", "guide_stop", "mount_abort", "mount_park"];
 
+/// The browsers' junos-guider calls that stop it (`set_paused` only when it
+/// pauses): a user stop too.
+const GUIDER_USER_STOPS: &[&str] = &["stop_capture", "shutdown", "set_paused"];
+
 /// A KStars command gets this long to be queued.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -100,6 +104,22 @@ impl SchedHandle {
     /// The reply to the scheduler's `GuiderLink::call` `id`.
     pub fn guider_reply(&self, id: String, result: Option<Value>, error: Option<Value>) {
         self.send(Input::GuiderReply { id, result, error });
+    }
+
+    /// A browser's `guider_rpc`, on its way to junos-guider: a stop or a
+    /// pause is noted as the user's, as a KStars stop is.
+    pub fn guider_from_browser(&self, text: &str) {
+        if !GUIDER_USER_STOPS.iter().any(|m| text.contains(m)) {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        let p = &v["payload"];
+        let method = p["method"].as_str().unwrap_or_default();
+        // `set_paused` takes `{paused}` or `[paused]`, as in PHD2.
+        let pause = p["params"]["paused"] == true || p["params"][0] == true;
+        if GUIDER_USER_STOPS.contains(&method) && (method != "set_paused" || pause) {
+            self.send(Input::UserStop(format!("junos-guider {method}")));
+        }
     }
 
     /// A browser message: `true` when it was the scheduler's
@@ -331,6 +351,14 @@ mod tests {
         assert!(!h.from_browser(&msg("capture_stop", json!({}))));
         assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::UserStop(t))) if t == "capture_stop"));
         assert!(!h.from_browser(&msg("capture_start", json!({"note": "junos_sched_"}))));
+        assert!(rx.try_recv().is_err());
+        // junos-guider: a stop or a pause, not a resume nor a loop.
+        h.guider_from_browser(&msg("guider_rpc", json!({"method": "stop_capture", "params": {}, "id": 1})));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::UserStop(t))) if t == "junos-guider stop_capture"));
+        h.guider_from_browser(&msg("guider_rpc", json!({"method": "set_paused", "params": [true], "id": 2})));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::UserStop(_)))));
+        h.guider_from_browser(&msg("guider_rpc", json!({"method": "set_paused", "params": {"paused": false}, "id": 3})));
+        h.guider_from_browser(&msg("guider_rpc", json!({"method": "loop", "params": {}, "id": 4})));
         assert!(rx.try_recv().is_err());
     }
 

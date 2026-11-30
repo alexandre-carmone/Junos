@@ -24,8 +24,9 @@
 //!
 //! Messages whose type starts with `junos_sched_` are for the internal
 //! scheduler (`sched.rs`) and never reach KStars either. A browser's stop
-//! (`capture_stop`, `mount_abort`, …) is noted by the scheduler on its way
-//! to KStars, so the run pauses rather than retries what the user stopped.
+//! (`capture_stop`, `mount_abort`, …, and junos-guider's `stop_capture` or a
+//! pause) is noted by the scheduler on its way, so the run pauses rather
+//! than retries what the user stopped.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -282,6 +283,7 @@ async fn handle_browser_ws(socket: WebSocket, state: AppState) {
                             continue;
                         }
                         if is_guider_message(&text) {
+                            state.sched.guider_from_browser(&text);
                             if let Err(reply) = guider_slot.forward(&text) {
                                 if sink.send(Message::Text(reply)).await.is_err() {
                                     break;
