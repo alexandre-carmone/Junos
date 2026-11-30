@@ -171,11 +171,9 @@ fn align_first_slews_then_solves() {
     h.advance(3);
     let sent: Vec<Value> = h.sent();
     let invokes: Vec<&Value> = sent.iter().filter(|m| m["type"] == "invoke_method").collect();
+    // The goto gave Align its target: no setTargetCoords (pitfall 41).
     assert_eq!(invokes[0]["payload"], json!({"object": "Align", "name": "setSolverAction", "args": [{"type": 2, "value": 1}]}));
-    assert_eq!(invokes[1]["payload"]["name"], "setTargetCoords");
-    assert_eq!(invokes[1]["payload"]["args"][0]["type"], 6);
-    assert!((invokes[1]["payload"]["args"][0]["value"].as_f64().unwrap() - RA_H).abs() < 1e-9);
-    assert_eq!(invokes.len(), 2, "no position angle set");
+    assert_eq!(invokes.len(), 1, "no position angle set");
     assert_eq!(types(&sent).last().unwrap(), "align_solve");
     // A stale Complete from get_states before the solve starts counts for nothing.
     h.align("Complete");
@@ -192,7 +190,11 @@ fn align_failures_retry() {
     h.mount("Tracking");
     h.at(RA_H * 15.0, DEC);
     h.go();
-    assert!(types(&h.sent()).contains(&"align_solve".to_string()), "on target: no slew");
+    // On target: the goto (Align's target) arrives by its coordinates.
+    let sent = h.sent();
+    assert!(find(&sent, "mount_goto_rade").is_some() && find(&sent, "align_solve").is_none());
+    h.advance(8);
+    assert!(types(&h.sent()).contains(&"align_solve".to_string()));
     h.align("In Progress");
     h.align("Failed");
     assert_eq!(h.attempt(), 2);
@@ -206,6 +208,7 @@ fn align_failures_retry() {
     h.mount("Tracking");
     h.at(RA_H * 15.0, DEC);
     h.go();
+    h.advance(8);
     h.align("In Progress");
     h.advance(179);
     assert_eq!(h.attempt(), 1);
@@ -377,6 +380,7 @@ fn a_meridian_flip_hides_align_terminal_states() {
     h.mount("Tracking");
     h.at(RA_H * 15.0, DEC);
     h.go();
+    h.advance(8);
     h.align("In Progress");
     h.flip(3);
     h.align("Aborted");

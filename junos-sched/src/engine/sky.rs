@@ -8,8 +8,11 @@
 //!   nothing: its `ra0`/`de0` (J2000, degrees, manager.cpp:3380) tell.
 //! - `invoke_method` takes `{type: QMetaType id, value}` arguments (Int = 2,
 //!   Double = 6, message.cpp:3474) and answers nothing; Align's
-//!   `setSolverAction(1)` is "slew to target", `setTargetCoords` takes J2000
-//!   hours and degrees (align_goto.cpp:798).
+//!   `setSolverAction(1)` is "slew to target". Align's target is not set
+//!   that way: with two arguments `invokeMethod` keeps a pointer into a
+//!   list it appends to again (message.cpp:3490-3505), so the first may
+//!   read freed memory. Every goto sets it instead (the mount's
+//!   `newTarget` → `Align::setTarget`, manager.cpp:3876, indimount.cpp:753).
 //! - Module statuses are the untranslated `alignStates` / `focusStates` /
 //!   `guideStates` (ekos.h). `get_states` sends them again unchanged, so a
 //!   terminal state counts only after a busy one was seen since the command.
@@ -31,7 +34,7 @@ use crate::astro::coords::J2000;
 
 /// Within this of the target, degrees, the mount is there.
 const NEAR_DEG: f64 = 0.5;
-/// Align slews first when the mount is farther than this, degrees.
+/// Align notes its slew first when the mount is farther than this, degrees.
 const ALIGN_TRACK_DEG: f64 = 2.0;
 /// With no motion this long after a goto, KStars is asked; 10 s later the
 /// slew counts as rejected (limits, a refused target).
@@ -202,8 +205,9 @@ impl TrackRun {
 // ── Align ──────────────────────────────────────────────────────────────
 
 /// Plate solve, slew to the target, solve again until within Align's
-/// accuracy. A mount far from the target (or nowhere known) tracks first,
-/// so Align may come before Track in a job.
+/// accuracy. The mount always goes to the target first (Track inline, a
+/// few seconds when it is there already): the goto is what gives Align its
+/// target. So Align may come before Track in a job.
 pub struct AlignRun {
     target: Option<(f64, f64)>,
     track:  Option<TrackRun>,
@@ -217,21 +221,17 @@ impl AlignRun {
         let target = target(cx);
         let mut run = AlignRun { target, track: None, accept: Accept::new(cx.now), seen: false, last: cx.now };
         if let Some(t) = target {
-            if near(cx.world, t, ALIGN_TRACK_DEG) {
-                run.solve(cx);
-            } else {
+            if !near(cx.world, t, ALIGN_TRACK_DEG) {
                 cx.note(super::persist::LogLevel::Info, "align_track", "Align: slewing to the target first");
-                run.track = Some(TrackRun::start(cx));
             }
+            run.track = Some(TrackRun::start(cx));
         }
         run
     }
 
     fn solve(&mut self, cx: &mut Cx) {
-        let Some((ra, dec)) = self.target else { return };
         let invoke = |name: &str, args: serde_json::Value| json!({"object": "Align", "name": name, "args": args});
         cx.ks("invoke_method", invoke("setSolverAction", json!([{"type": 2, "value": 1}])));
-        cx.ks("invoke_method", invoke("setTargetCoords", json!([{"type": 6, "value": ra / 15.0}, {"type": 6, "value": dec}])));
         if let Some(pa) = cx.job.target.as_ref().and_then(|t| t.pa_deg) {
             cx.ks("invoke_method", invoke("setTargetPositionAngle", json!([{"type": 6, "value": pa}])));
         }
