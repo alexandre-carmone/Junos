@@ -127,8 +127,86 @@ pub fn why_not_text(tr: &'static Translations, v: &Value) -> Option<String> {
         "invalid" => tr.jsched_why_invalid,
         "library" => tr.jsched_why_library,
         "cooling" => tr.jsched_why_cooling,
+        "kstars_away" => tr.jsched_why_kstars_away,
+        "ekos_offline" => tr.jsched_why_ekos_offline,
         "profile_unknown" => tr.jsched_why_profile_unknown,
         "other_profile" => tr.jsched_why_other_profile,
+        "too_late" => tr.jsched_why_too_late,
+        "too_early" => tr.jsched_why_too_early,
+        "no_site" => tr.jsched_why_no_site,
+        "daylight" => tr.jsched_why_daylight,
+        "below_alt" => tr.jsched_why_below_alt,
+        "horizon" => tr.jsched_why_horizon,
+        "moon" => tr.jsched_why_moon,
+        other => return Some(other.to_string()),
+    };
+    Some(label.to_string())
+}
+
+/// Why the run is in its state (`junos_sched_state.reason_code`) in the
+/// page's language; the English `reason` for a code it doesn't know. A
+/// failed step or park keeps the English detail (the job, the failure).
+pub fn run_reason(tr: &'static Translations, state: &Value) -> Option<String> {
+    let text = reason_text(&state["reason"]);
+    let label = match state["reason_code"].as_str().unwrap_or_default() {
+        "restart_wait" => tr.jsched_reason_restart_wait,
+        "restart_paused" => tr.jsched_reason_restart_paused,
+        "restart_timeout" => tr.jsched_reason_restart_timeout,
+        "kstars_away" => tr.jsched_why_kstars_away,
+        "ekos_offline" => tr.jsched_why_ekos_offline,
+        "kstars_scheduler" => tr.jsched_reason_kstars_scheduler,
+        "user_stop" => tr.jsched_reason_user_stop,
+        "user_pause" => tr.jsched_reason_user_pause,
+        "wait_online" => tr.jsched_reason_wait_online,
+        "browser_stop" => tr.jsched_reason_browser_stop,
+        "outside_stop" => tr.jsched_reason_outside_stop,
+        "abort_streak" => tr.jsched_reason_abort_streak,
+        "browser_park" => tr.jsched_reason_browser_park,
+        "mount_parked" => tr.jsched_reason_mount_parked,
+        "mount_error" => tr.jsched_reason_mount_error,
+        "dialog" => tr.jsched_reason_dialog,
+        "all_done" => tr.jsched_reason_all_done,
+        "dawn" => tr.jsched_reason_dawn,
+        "night_over" => tr.jsched_reason_night_over,
+        "waiting" => tr.jsched_reason_waiting,
+        code @ ("park_failed" | "step_failed") => {
+            let label = if code == "park_failed" { tr.jsched_reason_park_failed } else { tr.jsched_reason_step_failed };
+            return Some(match text {
+                Some(t) => format!("{label} \u{00b7} {t}"),
+                None => label.to_string(),
+            });
+        }
+        _ => return text,
+    };
+    Some(label.to_string())
+}
+
+/// What the active step is doing (`active.detail`, a code) in the page's
+/// language: a module's own KStars status (`active.status`) as sent, a
+/// recovery by its kind, an unknown code as sent.
+pub fn detail_text(tr: &'static Translations, active: &Value) -> Option<String> {
+    let status = active["status"].as_str().unwrap_or_default();
+    let label = match active["detail"].as_str()? {
+        "" => return None,
+        "mount" | "capture" | "align" | "focus" | "guide" => return Some(status.to_string()).filter(|s| !s.is_empty()),
+        "recovery" => return Some(kind_label(tr, status)).filter(|l| *l != "?").map(str::to_string),
+        "retry_wait" => tr.jsched_detail_retry_wait,
+        "parking" => tr.jsched_detail_parking,
+        "park_wait" => tr.jsched_detail_park_wait,
+        "waiting" => tr.jsched_detail_waiting,
+        "cap_opening" => tr.jsched_detail_cap_opening,
+        "capture_stopping" => tr.jsched_detail_capture_stopping,
+        "capture_loading" => tr.jsched_detail_capture_loading,
+        "capture_starting" => tr.jsched_detail_capture_starting,
+        "capture_aborted" => tr.jsched_detail_capture_aborted,
+        "done" => tr.jsched_detail_done,
+        "unparking" => tr.jsched_detail_unparking,
+        "settling" => tr.jsched_detail_settling,
+        "slewing" => tr.jsched_detail_slewing,
+        "goto_sent" => tr.jsched_detail_goto_sent,
+        "align_slewing" => tr.jsched_detail_align_slewing,
+        "guide_stopping" => tr.jsched_detail_guide_stopping,
+        "guide_clearing" => tr.jsched_detail_guide_clearing,
         other => return Some(other.to_string()),
     };
     Some(label.to_string())

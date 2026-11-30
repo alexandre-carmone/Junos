@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use serde_json::Value;
+use wasm_bindgen::JsCast;
 
 use junos_sched::model::{Job, Plan};
 
@@ -13,7 +14,7 @@ use crate::dom::event_target_checked;
 use crate::i18n::{t, Lang, Translations};
 
 use super::super::altitude::{altitude_chart, Night, Track};
-use super::labels::{countdown, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms, why_not_text};
+use super::labels::{countdown, detail_text, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms, why_not_text};
 use super::Ctl;
 
 /// A job's run status, as `junos_sched_state.jobs[]` reports it.
@@ -178,7 +179,7 @@ fn job_card(
         let recovering = a["recovering"].as_bool().unwrap_or(false)
             || a["recovering"].as_str().is_some_and(|s| !s.is_empty());
         let deadline = to_ms(&a["deadline"]).map(|d| countdown(d - now.get()));
-        let detail = reason_text(&a["detail"]);
+        let detail = detail_text(tr, &a);
         let batch = match (b["row"].as_u64(), b["seqv"].as_u64(), b["planned"].as_u64()) {
             (Some(row), Some(seqv), Some(planned)) => Some(format!("#{} {seqv}/{planned}", row + 1)),
             _ => None,
@@ -216,6 +217,11 @@ fn job_card(
     let (id_reset, id_skip, id_toggle) = (id.clone(), id.clone(), id.clone());
     let on_toggle = move |ev: web_sys::Event| {
         let on = event_target_checked(&ev);
+        // The box shows the plan: it flips once the server echoes the save,
+        // and stays as it was when the save is refused.
+        if let Some(el) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+            el.set_checked(!on);
+        }
         let id = id_toggle.clone();
         edit_plan(ctl, move |p| p.jobs.iter_mut().filter(|j| j.id == id).for_each(|j| j.enabled = on));
     };

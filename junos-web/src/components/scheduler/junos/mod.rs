@@ -46,6 +46,9 @@ use settings::PlanSettingsSheet;
 use steps::PolicySheet;
 use labels::{reply_error, run_active, run_label};
 
+/// A plan save unanswered after this no longer holds the next one back.
+const SAVE_WAIT_MS: f64 = 10_000.0;
+
 /// Sends the scheduler's requests and remembers the last one, whose reply
 /// the footer shows.
 #[derive(Clone, Copy)]
@@ -54,11 +57,13 @@ pub(super) struct Ctl {
     junos: JunosSchedSignals,
     /// The last request's `req`.
     last: RwSignal<Option<String>>,
+    /// The plan save waiting for its reply, and when it went.
+    saving: RwSignal<Option<(String, f64)>>,
 }
 
 impl Ctl {
     fn new(send: SendCmd, junos: JunosSchedSignals) -> Self {
-        Self { send: StoredValue::new(send), junos, last: RwSignal::new(None) }
+        Self { send: StoredValue::new(send), junos, last: RwSignal::new(None), saving: RwSignal::new(None) }
     }
 
     fn request(&self, ty: &str, payload: Value) -> String {
@@ -93,9 +98,20 @@ impl Ctl {
     }
 
     /// `junos_sched_plan_save` from the plan's own `rev`; returns the `req`.
+    /// While an earlier save waits for its reply, nothing is sent and its
+    /// `req` comes back: this one would build on the same revision and be
+    /// refused (the server sends the new plan before the reply).
     pub fn save(&self, plan: &Plan) -> String {
+        let now = js_sys::Date::now();
+        if let Some((req, at)) = self.saving.get_untracked() {
+            if now - at < SAVE_WAIT_MS && sched_reply(self.junos.replies, &req).is_none() {
+                return req;
+            }
+        }
         let value = serde_json::to_value(plan).unwrap_or(Value::Null);
-        self.request("junos_sched_plan_save", json!({ "base_rev": plan.rev, "plan": value }))
+        let req = self.request("junos_sched_plan_save", json!({ "base_rev": plan.rev, "plan": value }));
+        self.saving.set(Some((req.clone(), now)));
+        req
     }
 
     /// The errors of `req`'s reply, once it has come and said no.
@@ -215,7 +231,10 @@ pub fn JunosScheduler(
 
     let plan = Memo::new(move |_| junos.plan.with(parse_plan));
     let run = Memo::new(move |_| junos.state.with(|s| s["run"].as_str().unwrap_or("idle").to_string()));
-    let reason = Memo::new(move |_| junos.state.with(|s| labels::reason_text(&s["reason"])));
+    let reason = Memo::new(move |_| {
+        let tr = tr();
+        junos.state.with(|s| labels::run_reason(tr, s))
+    });
 
     // A clock for the countdowns, while the tab is up.
     let now = RwSignal::new(js_sys::Date::now());
