@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, Mutex};
 
+use crate::sched::SCHED_PREFIX;
+
 /// Broadcast capacity: number of in-flight messages buffered for slow browsers
 /// before they start getting lagged errors.
 const BROADCAST_CAP: usize = 512;
@@ -139,6 +141,13 @@ const STICKY_TYPES: &[&str] = &[
     "guider_ga",
     "guider_pa",
     "guider_tools",
+    // The internal scheduler (`sched.rs`): its plan, run state, log and
+    // calibration library, each sent whole. Not KStars' state: they
+    // survive a KStars attach (`reset_kstars`).
+    "junos_sched_plan",
+    "junos_sched_state",
+    "junos_sched_log",
+    "junos_sched_library",
 ];
 
 /// Message types that belong to junos-guider rather than KStars.
@@ -333,10 +342,11 @@ impl ReplayCache {
     }
 
     /// A new KStars session: forget everything but junos-guider's stickies,
-    /// history and frame, which a KStars attach says nothing about.
+    /// history and frame and the scheduler's stickies, which a KStars attach
+    /// says nothing about.
     fn reset_kstars(&mut self) {
         let mut latest_by_type = std::mem::take(&mut self.latest_by_type);
-        latest_by_type.retain(|t, _| t.starts_with(GUIDER_PREFIX));
+        latest_by_type.retain(|t, _| t.starts_with(GUIDER_PREFIX) || t.starts_with(SCHED_PREFIX));
         let mut last_preview = std::mem::take(&mut self.last_preview);
         last_preview.retain(|k, _| *k == FrameKind::Guider);
         let guider_history = self.guider_history.take();
@@ -533,6 +543,21 @@ mod tests {
                     .map(str::to_string)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_kstars_attach_keeps_the_scheduler_stickies() {
+        let mut c = ReplayCache::default();
+        c.capture(r#"{"type":"junos_sched_state","payload":{"run":"running"}}"#);
+        c.capture(r#"{"type":"junos_sched_plan","payload":{"plan":{}}}"#);
+        c.capture(r#"{"type":"junos_sched_log","payload":{"lines":[]}}"#);
+        c.capture(r#"{"type":"junos_sched_library","payload":{}}"#);
+        c.capture(r#"{"type":"junos_sched_reply","payload":{"req":1}}"#);
+        c.capture(r#"{"type":"new_capture_state","payload":{"status":"Idle"}}"#);
+        c.reset_kstars();
+        let mut snap = types(&c.snapshot());
+        snap.sort();
+        assert_eq!(snap, ["junos_sched_library", "junos_sched_log", "junos_sched_plan", "junos_sched_state"]);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 use crate::hub::{FrameKind, Hub, Outbound, CMD_CAP};
+use crate::sched::SchedHandle;
 use crate::stack::StackWatch;
 use crate::starfind::Star;
 use crate::AppState;
@@ -46,10 +47,10 @@ pub async fn message_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_message(socket, state.hub.clone(), state.stack.clone()))
+    ws.on_upgrade(move |socket| handle_message(socket, state.hub.clone(), state.stack.clone(), state.sched.clone()))
 }
 
-async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch) {
+async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch, sched: SchedHandle) {
     let Some(socket) = ensure_single_message_session(&hub, socket).await else {
         return;
     };
@@ -77,6 +78,7 @@ async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch) {
         clear_kstars_sender(&hub).await;
         return;
     }
+    sched.ks_attached(true);
 
     // Notify browsers that a KStars session is live, including the server-side
     // home directory so the WASM client can construct absolute paths for files
@@ -112,6 +114,9 @@ async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch) {
                             event_type = event_type_for_log(&text),
                             "KStars message -> browsers"
                         );
+                        // The scheduler sees every message, ahead of the
+                        // site-poll swallow below.
+                        sched.observe(&text);
                         // Snapshot new_connection_state so late-joining browsers
                         // get the full connected+online state on connect.
                         if message_is_type(&text, "new_connection_state") {
@@ -182,6 +187,7 @@ async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch) {
 
     clear_kstars_sender(&hub).await;
     stack.detach().await;
+    sched.ks_attached(false);
 
     hub.broadcast_text(connection_state_msg(false, None));
 

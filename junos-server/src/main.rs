@@ -10,6 +10,7 @@ mod hub;
 mod kstars_ws;
 mod planning;
 mod proxy;
+mod sched;
 mod skymap;
 mod stack;
 mod starfind;
@@ -48,6 +49,9 @@ pub struct AppState {
     pub stack:       stack::StackWatch,
     /// The link to junos-guider (`guider.rs`), fed by the browser handler.
     pub guider:      guider::GuiderLink,
+    /// The internal scheduler (`sched.rs`), fed by the KStars and browser
+    /// handlers.
+    pub sched:       sched::SchedHandle,
 }
 
 #[tokio::main]
@@ -98,6 +102,9 @@ async fn main() -> anyhow::Result<()> {
     let stack = stack::StackWatch::new();
     stack.clone().spawn(hub.clone());
 
+    // The internal scheduler; creates ~/.junos-scheduler/esq/.
+    let sched = sched::spawn(hub.clone(), sched::dir());
+
     let state = AppState {
         hub,
         config: config.clone(),
@@ -105,6 +112,7 @@ async fn main() -> anyhow::Result<()> {
         skymap,
         stack,
         guider,
+        sched,
     };
 
     let dist_dir = config.dist_dir.clone();

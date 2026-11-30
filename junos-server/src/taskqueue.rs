@@ -120,7 +120,7 @@ fn normalize_script(body: &str) -> Result<String, String> {
 /// so KStars never loads a half-written collection or runs a truncated script.
 /// The mode is set before the rename, so a script is executable from the moment
 /// it appears.
-fn write_atomic(path: &Path, bytes: &[u8], executable: bool) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], executable: bool) -> std::io::Result<()> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(dir)?;
     let file_name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;

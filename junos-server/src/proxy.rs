@@ -21,6 +21,11 @@
 //! Messages whose type starts with `guider_` (`guider_rpc`) are for
 //! junos-guider: they go to the daemon link, never to KStars, and the
 //! `guider_rpc_result` comes back to this browser alone (`guider.rs`).
+//!
+//! Messages whose type starts with `junos_sched_` are for the internal
+//! scheduler (`sched.rs`) and never reach KStars either. A browser's stop
+//! (`capture_stop`, `mount_abort`, …) is noted by the scheduler on its way
+//! to KStars, so the run pauses rather than retries what the user stopped.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,7 +43,8 @@ use serde_json::Value;
 use tracing::{debug, warn};
 
 use crate::guider::FrameWant;
-use crate::hub::{FrameKind, Outbound, GUIDER_PREFIX};
+use crate::hub::{FrameKind, Hub, Outbound, GUIDER_PREFIX};
+use crate::sched::SchedHandle;
 use crate::AppState;
 
 const FILTER_TYPE: &str = "junos_media_filter";
@@ -123,6 +129,16 @@ fn is_guider_message(text: &str) -> bool {
         .ok()
         .and_then(|v| v.get("type")?.as_str().map(|t| t.starts_with(GUIDER_PREFIX)))
         .unwrap_or(false)
+}
+
+/// A browser command for KStars, unless it is the scheduler's.
+async fn forward(hub: &Hub, sched: &SchedHandle, text: &str) {
+    if sched.from_browser(text) {
+        return;
+    }
+    if !hub.send_to_kstars(text.to_string()).await {
+        debug!("Dropping browser command — no KStars session attached");
+    }
 }
 
 /// The largest message a browser may send. Mount › Load & Slew sends a whole
@@ -267,9 +283,7 @@ async fn handle_browser_ws(socket: WebSocket, state: AppState) {
                             }
                             continue;
                         }
-                        if !hub.send_to_kstars(text.to_string()).await {
-                            debug!("Dropping browser command — no KStars session attached");
-                        }
+                        forward(&hub, &state.sched, &text).await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(e)) => {
@@ -337,6 +351,26 @@ mod tests {
         assert!(!is_guider_message(r#"{"payload":{"name":"guider_rpc"},"type":"option_set"}"#));
         assert!(!is_guider_message(r#"{"type":"guide_start","payload":{}}"#));
         assert!(!is_guider_message(r#"not json "guider_rpc""#));
+    }
+
+    #[tokio::test]
+    async fn scheduler_messages_never_reach_kstars() {
+        let hub = Hub::new();
+        let (tx, mut kstars) = tokio::sync::mpsc::channel(8);
+        *hub.kstars_msg_tx.lock().await = Some(tx);
+        let (sched, mut inbox) = SchedHandle::for_test();
+        let msg = |ty: &str| format!(r#"{{"payload":{{"req":1,"action":"start"}},"type":"{ty}"}}"#);
+        for ty in ["junos_sched_control", "junos_sched_plan_save", "junos_sched_library", "junos_sched_nonsense"] {
+            forward(&hub, &sched, &msg(ty)).await;
+        }
+        assert!(kstars.try_recv().is_err());
+        assert_eq!(std::iter::from_fn(|| inbox.try_recv().ok()).count(), 3);
+        // A stop goes to KStars and is noted on the way; the rest just goes.
+        forward(&hub, &sched, r#"{"type":"capture_stop","payload":{}}"#).await;
+        forward(&hub, &sched, r#"{"type":"capture_start","payload":{}}"#).await;
+        assert_eq!(kstars.try_recv().unwrap(), r#"{"type":"capture_stop","payload":{}}"#);
+        assert_eq!(kstars.try_recv().unwrap(), r#"{"type":"capture_start","payload":{}}"#);
+        assert_eq!(std::iter::from_fn(|| inbox.try_recv().ok()).count(), 1);
     }
 
     #[test]
