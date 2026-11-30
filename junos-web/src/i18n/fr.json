@@ -2118,6 +2118,7 @@
   "jsched_detail_parking": "parcage",
   "jsched_detail_park_wait": "parquée, en attente",
   "jsched_detail_waiting": "attente",
+  "jsched_detail_preparing": "vérification du cache et des modules",
   "jsched_detail_cap_opening": "ouverture du cache",
   "jsched_detail_capture_stopping": "arrêt de la capture",
   "jsched_detail_capture_loading": "chargement de la séquence",

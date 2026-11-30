@@ -451,7 +451,7 @@ translations! {
     jsched_reason_outside_stop, jsched_reason_park_failed, jsched_reason_step_failed, jsched_reason_abort_streak,
     jsched_reason_browser_park, jsched_reason_mount_parked, jsched_reason_mount_error, jsched_reason_dialog,
     jsched_reason_all_done, jsched_reason_dawn, jsched_reason_night_over, jsched_reason_waiting, jsched_reason_filler,
-    jsched_detail_retry_wait, jsched_detail_parking, jsched_detail_park_wait, jsched_detail_waiting,
+    jsched_detail_retry_wait, jsched_detail_parking, jsched_detail_park_wait, jsched_detail_waiting, jsched_detail_preparing,
     jsched_detail_cap_opening, jsched_detail_capture_stopping, jsched_detail_capture_loading, jsched_detail_capture_starting,
     jsched_detail_capture_aborted, jsched_detail_done, jsched_detail_unparking, jsched_detail_settling,
     jsched_detail_slewing, jsched_detail_goto_sent, jsched_detail_align_slewing, jsched_detail_guide_stopping,

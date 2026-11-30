@@ -200,6 +200,7 @@ pub fn detail_text(tr: &'static Translations, active: &Value) -> Option<String> 
         "parking" => tr.jsched_detail_parking,
         "park_wait" => tr.jsched_detail_park_wait,
         "waiting" => tr.jsched_detail_waiting,
+        "preparing" => tr.jsched_detail_preparing,
         "cap_opening" => tr.jsched_detail_cap_opening,
         "capture_stopping" => tr.jsched_detail_capture_stopping,
         "capture_loading" => tr.jsched_detail_capture_loading,

@@ -2028,6 +2028,7 @@
   "jsched_detail_parking": "parking",
   "jsched_detail_park_wait": "parked, waiting",
   "jsched_detail_waiting": "waiting",
+  "jsched_detail_preparing": "checking the cap and the modules",
   "jsched_detail_cap_opening": "opening the cap",
   "jsched_detail_capture_stopping": "stopping Capture",
   "jsched_detail_capture_loading": "loading the sequence",
