@@ -6,43 +6,43 @@ use super::*;
 use crate::model::{Frame, FrameKind, Job, Policy, Rig, Step};
 
 /// 2026-11-30 21:00 UTC.
-const T0: i64 = 1_796_036_400_000 + 10 * 3_600_000;
+pub(super) const T0: i64 = 1_796_036_400_000 + 10 * 3_600_000;
 
-struct H {
-    e:   Engine,
-    now: i64,
-    out: Vec<Out>,
+pub(super) struct H {
+    pub(super) e:   Engine,
+    pub(super) now: i64,
+    pub(super) out: Vec<Out>,
 }
 
 impl H {
-    fn new(plan: Plan) -> H {
+    pub(super) fn new(plan: Plan) -> H {
         H::with(plan, None)
     }
 
-    fn with(plan: Plan, persisted: Option<Persisted>) -> H {
+    pub(super) fn with(plan: Plan, persisted: Option<Persisted>) -> H {
         let cfg = EngineCfg { utc_offset_min: 0, esq_dir: "/q/esq".into() };
         H { e: Engine::new(plan, persisted, cfg), now: T0, out: Vec::new() }
     }
 
-    fn input(&mut self, i: Input) {
+    pub(super) fn input(&mut self, i: Input) {
         let o = self.e.handle(self.now, i);
         self.out.extend(o);
     }
 
-    fn ks(&mut self, ty: &str, payload: Value) {
+    pub(super) fn ks(&mut self, ty: &str, payload: Value) {
         self.input(Input::Ks(json!({"type": ty, "payload": payload}).to_string()));
     }
 
-    fn capture(&mut self, status: &str) {
+    pub(super) fn capture(&mut self, status: &str) {
         self.ks("new_capture_state", json!({"status": status, "train": "Main"}));
     }
 
-    fn seqv(&mut self, n: u32, of: u32) {
+    pub(super) fn seqv(&mut self, n: u32, of: u32) {
         self.ks("new_capture_state", json!({"seqv": n, "seqr": of, "seql": ""}));
     }
 
     /// KStars attached, Ekos online with the "Sim" profile, Capture idle.
-    fn online(&mut self) {
+    pub(super) fn online(&mut self) {
         self.input(Input::KsAttached(true));
         self.ks("new_connection_state", json!({"connected": true, "online": true}));
         self.ks("get_profiles", json!({"selectedProfile": "Sim", "profiles": []}));
@@ -50,20 +50,20 @@ impl H {
     }
 
     /// Advance the clock `secs` seconds, one tick a second.
-    fn advance(&mut self, secs: i64) {
+    pub(super) fn advance(&mut self, secs: i64) {
         for _ in 0..secs {
             self.now += 1000;
             self.input(Input::Tick);
         }
     }
 
-    fn control(&mut self, action: &str, job: Option<&str>) -> Value {
+    pub(super) fn control(&mut self, action: &str, job: Option<&str>) -> Value {
         self.input(Input::Control { req: json!("r1"), action: action.into(), job: job.map(str::to_string) });
         self.reply()
     }
 
     /// The last `junos_sched_reply` payload sent.
-    fn reply(&self) -> Value {
+    pub(super) fn reply(&self) -> Value {
         self.out.iter().rev().find_map(|o| match o {
             Out::Publish { text } => {
                 let v: Value = serde_json::from_str(text).unwrap();
@@ -73,25 +73,25 @@ impl H {
         }).expect("a reply")
     }
 
-    fn take(&mut self) -> Vec<Out> {
+    pub(super) fn take(&mut self) -> Vec<Out> {
         std::mem::take(&mut self.out)
     }
 
     /// The KStars commands sent since the last take, parsed.
-    fn sent(&mut self) -> Vec<Value> {
+    pub(super) fn sent(&mut self) -> Vec<Value> {
         self.take().into_iter().filter_map(|o| match o {
             Out::Ks(t) => Some(serde_json::from_str(&t).unwrap()),
             _ => None,
         }).collect()
     }
 
-    fn state(&self) -> Value {
+    pub(super) fn state(&self) -> Value {
         self.e.state_json()
     }
 
     /// Expect a batch load since the last take; answer it, start Capture.
     /// Returns the batch's `.esq`.
-    fn run_batch(&mut self) -> String {
+    pub(super) fn run_batch(&mut self) -> String {
         let outs = self.take();
         let (path, xml) = outs.iter().find_map(|o| match o {
             Out::WriteFile { path, contents } => Some((path.clone(), contents.clone())),
@@ -105,20 +105,20 @@ impl H {
     }
 }
 
-fn types(v: &[Value]) -> Vec<String> {
+pub(super) fn types(v: &[Value]) -> Vec<String> {
     v.iter().map(|m| m["type"].as_str().unwrap().to_string()).collect()
 }
 
-fn count_of(xml: &str) -> u32 {
+pub(super) fn count_of(xml: &str) -> u32 {
     let a = xml.find("<Count>").unwrap() + 7;
     xml[a..a + xml[a..].find('<').unwrap()].parse().unwrap()
 }
 
-fn frame(kind: FrameKind, count: u32) -> Frame {
+pub(super) fn frame(kind: FrameKind, count: u32) -> Frame {
     Frame { kind, exposure: if kind == FrameKind::Bias { 0.0 } else { 10.0 }, count, ..Frame::default() }
 }
 
-fn plan(frames: Vec<Frame>, steps: Vec<Step>) -> Plan {
+pub(super) fn plan(frames: Vec<Frame>, steps: Vec<Step>) -> Plan {
     let job = Job { id: "cal".into(), name: "Calibration".into(), rig: "Sim".into(), steps, frames, ..Job::default() };
     let rig = Rig { profile: "Sim".into(), camera: "CCD Simulator".into(), ..Rig::default() };
     Plan { rigs: vec![rig], jobs: vec![job], ..Plan::default() }
@@ -133,11 +133,11 @@ fn darks_with(count: u32, policy: Policy) -> Plan {
     plan(vec![frame(FrameKind::Dark, count)], vec![Step { kind: StepKind::Capture, policy: Some(policy) }])
 }
 
-fn job(h: &H) -> Value {
+pub(super) fn job(h: &H) -> Value {
     h.state()["jobs"][0].clone()
 }
 
-fn started(h: &mut H) {
+pub(super) fn started(h: &mut H) {
     h.online();
     h.take();
     assert_eq!(h.control("start", None)["ok"], true);
@@ -447,7 +447,7 @@ fn retries_wait_their_delay_with_backoff_and_recover() {
     let cases = [
         (vec![], vec![10, 30]),
         (vec![Recovery::Wait { s: 5 }], vec![15, 40]),
-        // A recovery M1 can't run fails its retry: no unpark again.
+        // A recovery that can't run (Track without a target) fails its retry: no unpark again.
         (vec![Recovery::Track], vec![]),
     ];
     for (recovery, want) in cases {

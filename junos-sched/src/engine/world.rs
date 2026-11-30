@@ -43,10 +43,20 @@ pub enum Ev {
     LoadReply { result: bool, path: String },
     /// A `new_mount_state {status}`.
     Mount(String),
-    /// A `new_mount_state` with coordinates or a flip status.
-    MountOther,
-    /// A guide / focus / align status (kept for M2's steps).
-    Module,
+    /// A `new_mount_state` with coordinates.
+    Coords,
+    /// A `new_mount_state {meridianFlipStatus}`.
+    Flip(i64),
+    /// A `new_guide_state {status}`.
+    Guide(String),
+    /// A `new_focus_state {status}`.
+    Focus(String),
+    /// A `new_align_state {status}`.
+    Align(String),
+    /// Any `new_guide_state` / `new_focus_state` / `new_align_state`
+    /// (`"guide"`, `"focus"`, `"align"`): a log line, an HFR, a drift — the
+    /// module is alive.
+    Activity(&'static str),
     /// `dialog_get_info`: a KStars message box, or `{}` when it closes.
     Dialog(Value),
     /// A `device_property_get` reply or push.
@@ -165,11 +175,11 @@ impl World {
                 if let (Some(ra0), Some(de0)) = (p["ra0"].as_f64(), p["de0"].as_f64()) {
                     self.ra0 = Some(ra0);
                     self.de0 = Some(de0);
-                    evs.push(Ev::MountOther);
+                    evs.push(Ev::Coords);
                 }
                 if let Some(f) = p["meridianFlipStatus"].as_i64() {
                     self.flip = f;
-                    evs.push(Ev::MountOther);
+                    evs.push(Ev::Flip(f));
                 }
                 if let Some(s) = str_of("status") {
                     self.mount = s.clone();
@@ -177,13 +187,27 @@ impl World {
                 }
             }
             "new_guide_state" | "new_focus_state" | "new_align_state" => {
+                let module = match t {
+                    "new_guide_state" => "guide",
+                    "new_focus_state" => "focus",
+                    _ => "align",
+                };
+                evs.push(Ev::Activity(module));
                 if let Some(s) = str_of("status") {
-                    match t {
-                        "new_guide_state" => self.guide = s,
-                        "new_focus_state" => self.focus = s,
-                        _ => self.align = s,
+                    match module {
+                        "guide" => {
+                            self.guide = s.clone();
+                            evs.push(Ev::Guide(s));
+                        }
+                        "focus" => {
+                            self.focus = s.clone();
+                            evs.push(Ev::Focus(s));
+                        }
+                        _ => {
+                            self.align = s.clone();
+                            evs.push(Ev::Align(s));
+                        }
                     }
-                    evs.push(Ev::Module);
                 }
             }
             "new_scheduler_state" => {
@@ -227,6 +251,41 @@ impl World {
     /// Whether Capture is doing something a new batch must stop first.
     pub fn capture_busy(&self) -> bool {
         !matches!(self.capture.as_str(), "" | "Idle" | "Complete" | "Aborted")
+    }
+
+    /// Whether Ekos' Guide module is doing anything, guiding included: what
+    /// `guide_stop` (`Guide::abort`) would stop.
+    pub fn guide_busy(&self) -> bool {
+        !matches!(self.guide.as_str(),
+            "" | "Idle" | "Aborted" | "Connected" | "Disconnected" | "Calibration error" | "Dithering error")
+    }
+
+    pub fn focus_busy(&self) -> bool {
+        matches!(self.focus.as_str(), "In Progress" | "Framing" | "Changing Filter" | "User Input")
+    }
+
+    pub fn align_busy(&self) -> bool {
+        matches!(self.align.as_str(), "In Progress" | "Successful" | "Syncing" | "Slewing" | "Rotating" | "Suspended")
+    }
+
+    /// A meridian flip is under way: planned … completed
+    /// (`MeridianFlipMountState`, meridianflipstate.h:51); 6 is its error.
+    pub fn flipping(&self) -> bool {
+        (1..=5).contains(&self.flip)
+    }
+
+    /// The mount's J2000 position, degrees, once KStars sent one.
+    pub fn position(&self) -> Option<(f64, f64)> {
+        Some((self.ra0?, self.de0?))
+    }
+
+    /// The rig's dust cap says it is parked (closed).
+    pub fn cap_closed(&self, cap: &str) -> bool {
+        self.props.get(&(cap.to_string(), "CAP_PARK".to_string())).is_some_and(|(_, p)| {
+            p["switches"].as_array().is_some_and(|sw| {
+                sw.iter().any(|s| s["name"] == "PARK" && s["state"].as_i64() == Some(1))
+            })
+        })
     }
 }
 

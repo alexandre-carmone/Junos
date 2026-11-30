@@ -18,9 +18,17 @@
 //! retry delay (× attempt with `backoff`), then the `recovery` entries in
 //! order, then the step again; once the retries are spent, `on_fail`. A
 //! recovery runs once, with its kind's default timeout; one that fails
-//! fails that retry. Configuration failures (KStars refusing the sequence)
-//! put the job in Error at once. Any failure within 15 s of a stop tapped in
-//! a browser (`Input::UserStop`) pauses the run instead.
+//! fails that retry. A capture that aborts because guiding was lost runs
+//! the policy's `on_guide_lost` instead of `recovery` before its retry.
+//! Configuration failures (KStars refusing the sequence) put the job in
+//! Error at once. Any failure within 15 s of a stop tapped in a browser
+//! (`Input::UserStop`) pauses the run instead. An attempt that ends badly
+//! stops what it left running (`StepRun::abandon`); each stop the engine
+//! sends makes the module's `Aborted` / `Idle` its own for 15 s.
+//!
+//! Step timers run on a step clock that stands still while a meridian flip
+//! is under way (`meridianFlipStatus` 1–5): Ekos owns the flip, and the
+//! steps ignore align / guide / focus terminal states meanwhile.
 //!
 //! Wire (the `junos_sched_*` family, all times unix ms): the engine
 //! publishes the stickies `junos_sched_plan {plan}`, `junos_sched_state`
@@ -33,9 +41,12 @@ pub mod persist;
 pub mod world;
 
 mod capture;
+mod sky;
 mod steps;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_sky;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,8 +129,9 @@ enum Phase {
     Run(StepRun),
     /// Before a retry.
     Delay { until: i64 },
-    /// The recovery entries before a retry, `list[idx]` running.
-    Recover { idx: usize, list: Vec<Recovery>, run: StepRun },
+    /// The recovery entries before a retry, `list[idx]` running until its
+    /// kind's default timeout.
+    Recover { idx: usize, list: Vec<Recovery>, run: StepRun, until: Option<i64> },
     /// `on_fail: park_and_wait`: parking, then waiting.
     ParkWait { park: Option<MountRun>, wait_ms: i64, until: Option<i64> },
 }
@@ -134,6 +146,9 @@ struct Active {
     /// When this attempt started (the step's `timeout_s`).
     started: i64,
     phase:   Phase,
+    /// The last failure was a capture losing its guiding: the retry runs
+    /// `on_guide_lost`.
+    lost:    bool,
 }
 
 /// Parking the mount after the run: verified, tried again every 2 min.
@@ -163,7 +178,14 @@ pub struct Engine {
     /// Jobs with validation errors.
     invalid:    BTreeSet<String>,
     user_stop:  Option<i64>,
+    /// Per module, until when (step clock) a stop is the engine's own.
     expect:     BTreeMap<&'static str, i64>,
+    /// Step-clock time of Ekos' last guide abort not caused by the engine.
+    guide_lost: Option<i64>,
+    /// Real time the step clock lost to meridian flips, and the start of
+    /// the flip under way.
+    frozen:     i64,
+    flip_since: Option<i64>,
     link_ok:    bool,
     dialog:     Option<String>,
     booted:     bool,
@@ -197,6 +219,9 @@ impl Engine {
             invalid: BTreeSet::new(),
             user_stop: None,
             expect: BTreeMap::new(),
+            guide_lost: None,
+            frozen: 0,
+            flip_since: None,
             link_ok: false,
             dialog: None,
             booted: false,
@@ -219,6 +244,31 @@ impl Engine {
 
     pub fn set_utc_offset(&mut self, min: i32) {
         self.cfg.utc_offset_min = min;
+    }
+
+    /// The step clock: real time less the meridian flips.
+    fn clock(&self) -> i64 {
+        self.now - self.frozen - self.flip_since.map_or(0, |s| self.now - s)
+    }
+
+    /// Stop or restart the step clock as a flip starts or ends.
+    fn follow_flip(&mut self) {
+        match (self.world.flipping(), self.flip_since) {
+            (true, None) => {
+                self.flip_since = Some(self.now);
+                if self.active.is_some() {
+                    self.log(LogLevel::Info, None, None, "flip", "meridian flip: step timers on hold");
+                }
+            }
+            (false, Some(s)) => {
+                self.frozen += self.now - s;
+                self.flip_since = None;
+                if self.active.is_some() {
+                    self.log(LogLevel::Info, None, None, "flip_over", "meridian flip over");
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn plan(&self) -> &Plan {
@@ -314,7 +364,7 @@ impl Engine {
                 // Capture may have run on without us: its frames are not
                 // counted, and a load must not land on a busy queue.
                 self.ks("capture_stop", json!({}));
-                self.expect.insert("capture", self.now + steps::EXPECT_STOP_MS);
+                self.expect.insert("capture", self.clock() + steps::EXPECT_STOP_MS);
                 let prev = self.susp.take().map_or(RunState::Running, |s| s.prev);
                 self.run = prev;
                 self.reason.clear();
@@ -351,6 +401,13 @@ impl Engine {
         match &ev {
             Ev::Connection => self.link_changed(),
             Ev::Dialog(p) => self.on_dialog(p),
+            Ev::Guide(s) if matches!(s.as_str(), "Aborted" | "Calibration error") => {
+                let clock = self.clock();
+                let ours = self.expect.get("guide").is_some_and(|t| clock <= *t);
+                if !ours && !self.world.flipping() {
+                    self.guide_lost = Some(clock);
+                }
+            }
             _ => {}
         }
         self.drive(Some(&ev));
@@ -624,13 +681,21 @@ impl Engine {
         }
         self.dirty = true;
         self.log(LogLevel::Info, Some(id), None, "job_start", "job started");
+        // Whether the cap is closed, for the sky steps to open it.
+        let cap = self.plan.jobs.iter().find(|j| j.id == id)
+            .and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig))
+            .and_then(|r| r.cap.clone());
+        if let Some(cap) = cap {
+            self.ks("device_property_get", json!({"device": cap, "property": "CAP_PARK"}));
+        }
         self.active = Some(Active {
             job:     id.to_string(),
             step:    0,
             attempt: 1,
             policy:  Policy::default(),
-            started: self.now,
-            phase:   Phase::Delay { until: self.now },
+            started: self.clock(),
+            phase:   Phase::Delay { until: self.clock() },
+            lost:    false,
         });
         self.start_step(0);
     }
@@ -640,13 +705,15 @@ impl Engine {
     /// Run `f` on the active job with a step context; the notes it leaves
     /// become log lines.
     fn with_cx<R>(&mut self, f: impl FnOnce(&mut Cx, &mut Active) -> R) -> Option<R> {
+        let clock = self.clock();
         let (r, job_id, step) = {
             let a = self.active.as_mut()?;
             let job = self.plan.jobs.iter().find(|j| j.id == a.job)?;
             let rig = self.plan.rigs.iter().find(|r| r.profile == job.rig);
             let prog = self.st.jobs.entry(a.job.clone()).or_default();
             let mut cx = Cx {
-                now: self.now,
+                now: clock,
+                wall: self.now,
                 world: &self.world,
                 out: &mut self.out,
                 job,
@@ -657,6 +724,7 @@ impl Engine {
                 notes: &mut self.notes,
                 dirty: &mut self.dirty,
                 good_batch: &mut self.good_batch,
+                guide_lost: self.guide_lost,
             };
             let r = f(&mut cx, a);
             (r, a.job.clone(), a.step)
@@ -707,6 +775,7 @@ impl Engine {
 
     /// Drive the active step and the shutdown with an event or the clock.
     fn drive(&mut self, ev: Option<&Ev>) {
+        self.follow_flip();
         self.drive_shutdown();
         let mut ev = ev;
         for _ in 0..16 {
@@ -723,14 +792,28 @@ impl Engine {
         self.with_cx(|cx, a| match &mut a.phase {
             Phase::Run(run) => {
                 let timeout = a.policy.timeout_s as i64 * 1000;
-                if timeout > 0 && cx.now - a.started >= timeout {
-                    (Tag::Run, Fail::step("timeout", format!("no result in {} s", a.policy.timeout_s)))
+                let res = if timeout > 0 && cx.now - a.started >= timeout {
+                    Fail::step("timeout", format!("no result in {} s", a.policy.timeout_s))
                 } else {
-                    (Tag::Run, run.on(cx, ev))
+                    run.on(cx, ev)
+                };
+                if matches!(res, Res::Fail(_)) {
+                    run.abandon(cx);
                 }
+                (Tag::Run, res)
             }
             Phase::Delay { until } => (Tag::Delay, if cx.now >= *until { Res::Done } else { Res::Pending }),
-            Phase::Recover { run, .. } => (Tag::Recover, run.on(cx, ev)),
+            Phase::Recover { run, until, .. } => {
+                let res = if until.is_some_and(|t| cx.now >= t) {
+                    Fail::step("timeout", "the recovery took too long")
+                } else {
+                    run.on(cx, ev)
+                };
+                if matches!(res, Res::Fail(_)) {
+                    run.abandon(cx);
+                }
+                (Tag::Recover, res)
+            }
             Phase::ParkWait { park, wait_ms, until } => {
                 if let Some(p) = park {
                     match p.on(cx, ev) {
@@ -817,9 +900,11 @@ impl Engine {
         self.log(LogLevel::Warn, Some(&job), Some(step), f.code, format!("{} (attempt {attempt}/{of})", f.text));
         if attempt <= policy.retries {
             let delay = policy.retry_delay_s as i64 * if policy.backoff { attempt as i64 } else { 1 } * 1000;
+            let until = self.clock() + delay;
             if let Some(a) = &mut self.active {
                 a.attempt += 1;
-                a.phase = Phase::Delay { until: self.now + delay };
+                a.lost = f.code == "guide_lost";
+                a.phase = Phase::Delay { until };
             }
             return;
         }
@@ -853,17 +938,24 @@ impl Engine {
         let Some(a) = &self.active else { return };
         let last_retry = a.attempt as u32 == a.policy.retries as u32 + 1;
         let guide_step = self.step_kind() == Some(StepKind::Guide);
-        // On a Guide step a Guide recovery only comes before the last retry.
-        let list: Vec<Recovery> = a.policy.recovery.iter()
-            .filter(|r| !(guide_step && matches!(r, Recovery::Guide { .. }) && !last_retry))
-            .cloned()
-            .collect();
+        // A capture that lost its guiding runs `on_guide_lost`; on a Guide
+        // step a Guide recovery only comes before the last retry.
+        let list: Vec<Recovery> = if a.lost {
+            a.policy.on_guide_lost.clone()
+        } else {
+            a.policy.recovery.iter()
+                .filter(|r| !(guide_step && matches!(r, Recovery::Guide { .. }) && !last_retry))
+                .cloned()
+                .collect()
+        };
         let Some(r) = list.get(idx).cloned() else { return self.retry_run() };
         let (job, step) = (a.job.clone(), a.step);
         self.log(LogLevel::Info, Some(&job), Some(step), "recovery", format!("recovery: {}", recovery_name(&r)));
+        let timeout = Policy::default_for(&recovery_kind(&r)).timeout_s as i64 * 1000;
         self.with_cx(|cx, a| {
             let run = StepRun::recovery(&r, cx);
-            a.phase = Phase::Recover { idx, list, run };
+            let until = (timeout > 0).then_some(cx.now + timeout);
+            a.phase = Phase::Recover { idx, list, run, until };
         });
     }
 
@@ -912,6 +1004,12 @@ impl Engine {
     /// Drop the active job, leaving it `status`; `forget` also drops it as
     /// the job to resume.
     fn deactivate(&mut self, status: JobStatus, forget: bool) {
+        if self.link_ok {
+            self.with_cx(|cx, a| match &a.phase {
+                Phase::Run(run) | Phase::Recover { run, .. } => run.abandon(cx),
+                _ => {}
+            });
+        }
         if let Some(a) = self.active.take() {
             if let Some(p) = self.st.jobs.get_mut(&a.job) {
                 p.status = status;
@@ -924,9 +1022,34 @@ impl Engine {
     }
 
     fn stop_capture(&mut self) {
-        if self.world.attached && self.world.capture_busy() {
-            self.ks("capture_stop", json!({}));
-            self.expect.insert("capture", self.now + steps::EXPECT_STOP_MS);
+        if self.world.capture_busy() {
+            self.stop_module("capture", "capture_stop");
+        }
+    }
+
+    /// Send a module's stop, unless one went out moments ago, and own the
+    /// `Aborted` / `Idle` it brings.
+    fn stop_module(&mut self, module: &'static str, ty: &str) {
+        let clock = self.clock();
+        if !self.world.attached || self.expect.get(module).is_some_and(|t| clock <= *t) {
+            return;
+        }
+        self.ks(ty, json!({}));
+        self.expect.insert(module, clock + steps::EXPECT_STOP_MS);
+    }
+
+    /// Stop everything the run may have left going on the sky: capture,
+    /// align, focus and guiding.
+    fn stop_all(&mut self) {
+        self.stop_capture();
+        if self.world.align_busy() {
+            self.stop_module("align", "align_stop");
+        }
+        if self.world.focus_busy() {
+            self.stop_module("focus", "focus_stop");
+        }
+        if self.world.guide_busy() {
+            self.stop_module("guide", "guide_stop");
         }
     }
 
@@ -942,8 +1065,8 @@ impl Engine {
 
     fn safe_park(&mut self, reason: &str) {
         self.log(LogLevel::Critical, None, None, "safe_park", format!("safe park: {reason}"));
-        self.stop_capture();
         self.deactivate(JobStatus::Idle, true);
+        self.stop_all();
         self.susp = None;
         self.set_run(RunState::SafeParked, reason);
         self.st.intent = Intent::Stopped;
@@ -1081,6 +1204,8 @@ impl Engine {
 
     /// The `junos_sched_state` payload.
     pub fn state_json(&self) -> Value {
+        // Deadlines are on the step clock; the browsers want real time.
+        let behind = self.now - self.clock();
         let active = self.active.as_ref().map(|a| {
             let kind = self.step_kind();
             let (deadline, detail, recovering) = match &a.phase {
@@ -1089,8 +1214,8 @@ impl Engine {
                     (run.until().or(timeout), run.detail(&self.world), false)
                 }
                 Phase::Delay { until } => (Some(*until), "waiting to retry".to_string(), false),
-                Phase::Recover { list, idx, run } => {
-                    (run.until(), format!("recovery: {}", recovery_name(&list[*idx])), true)
+                Phase::Recover { list, idx, run, until } => {
+                    (run.until().or(*until), format!("recovery: {}", recovery_name(&list[*idx])), true)
                 }
                 Phase::ParkWait { park, until, .. } => {
                     (*until, if park.is_some() { "parking" } else { "parked, waiting" }.to_string(), false)
@@ -1099,7 +1224,7 @@ impl Engine {
             json!({
                 "job": a.job, "step": a.step, "kind": kind.as_ref().map(kind_name),
                 "attempt": a.attempt, "of": a.policy.retries as u32 + 1,
-                "deadline": deadline, "detail": detail, "recovering": recovering,
+                "deadline": deadline.map(|d| d + behind), "detail": detail, "recovering": recovering,
             })
         });
         let batch = self.active.as_ref().and_then(|a| match &a.phase {
@@ -1169,6 +1294,17 @@ enum Tag {
 
 fn kind_name(k: &StepKind) -> String {
     serde_json::to_value(k).ok().and_then(|v| v["type"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// The step a recovery runs as (its default policy's timeout).
+fn recovery_kind(r: &Recovery) -> StepKind {
+    match r {
+        Recovery::Track => StepKind::Track,
+        Recovery::Align => StepKind::Align,
+        Recovery::Focus => StepKind::Focus,
+        Recovery::Guide { .. } => StepKind::Guide,
+        Recovery::Wait { s } => StepKind::Wait { s: *s },
+    }
 }
 
 fn recovery_name(r: &Recovery) -> String {

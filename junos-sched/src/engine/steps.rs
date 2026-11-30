@@ -2,18 +2,23 @@
 //! from failed. The policy (retries, recovery, on_fail) is `mod.rs`'s; a
 //! step only answers [`Res`].
 //!
-//! M1 runs Wait, Park, Unpark, OpenCap and Capture (`capture.rs`); Track,
-//! Align, Focus and Guide are [`StepRun::Todo`] until M2 gives them a run
-//! of their own here.
+//! Wait, Park, Unpark and OpenCap are here, Capture in `capture.rs`, Track,
+//! Align, Focus and Guide in `sky.rs`. Align, Focus, Guide and a light
+//! Capture open the rig's dust cap first when KStars says it is closed (a
+//! flats batch leaves it so, CLAUDE.md pitfall 11).
+//!
+//! Times in a step are the engine's step clock (`Cx::now`), which stands
+//! still during a meridian flip; `Cx::wall` is the real time.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
 use super::capture::CaptureRun;
+use super::sky::{AlignRun, FocusRun, GuideRun, TrackRun};
 use super::world::{Ev, World};
 use super::Out;
-use crate::model::{Job, Recovery, Rig, StepKind};
+use crate::model::{FrameKind, Job, Recovery, Rig, StepKind};
 use super::persist::{JobProgress, LogLevel};
 
 /// A stop the engine sends is its own for this long: the `Aborted` /
@@ -66,7 +71,10 @@ pub enum Res {
 
 /// What a step sees and may touch.
 pub struct Cx<'a> {
+    /// The step clock: frozen during a meridian flip.
     pub now:        i64,
+    /// The real time, unix ms.
+    pub wall:       i64,
     pub world:      &'a World,
     pub out:        &'a mut Vec<Out>,
     pub job:        &'a Job,
@@ -81,6 +89,9 @@ pub struct Cx<'a> {
     pub dirty:      &'a mut bool,
     /// A capture batch completed: the abort streak ends.
     pub good_batch: &'a mut bool,
+    /// When Ekos' guiding last aborted or failed calibration on its own
+    /// (step clock).
+    pub guide_lost: Option<i64>,
 }
 
 impl Cx<'_> {
@@ -129,13 +140,64 @@ impl Accept {
     }
 }
 
+/// A step that looks at the sky, once the cap is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sky {
+    Align,
+    Focus,
+    Guide { recal: bool },
+    Capture,
+}
+
+impl Sky {
+    fn run(self, cx: &mut Cx) -> StepRun {
+        match self {
+            Sky::Align => StepRun::Align(AlignRun::start(cx)),
+            Sky::Focus => StepRun::Focus(FocusRun::start(cx)),
+            Sky::Guide { recal } => StepRun::Guide(GuideRun::start(cx, recal)),
+            Sky::Capture => StepRun::Capture(CaptureRun::start(cx)),
+        }
+    }
+
+    /// Open the cap first, or start now.
+    fn start(self, cx: &mut Cx) -> StepRun {
+        if self.needs_cap(cx) {
+            cx.note(LogLevel::Info, "open_cap", "the cap is closed: opening it first");
+            StepRun::Opening(CapRun::start(cx), self)
+        } else {
+            self.run(cx)
+        }
+    }
+
+    fn needs_cap(self, cx: &Cx) -> bool {
+        let Some(cap) = cx.rig.and_then(|r| r.cap.as_deref()) else { return false };
+        if !cx.world.cap_closed(cap) {
+            return false;
+        }
+        match self {
+            // The next batch's row is a light.
+            Sky::Capture => {
+                let frames = &cx.job.frames;
+                (0..frames.len())
+                    .find(|&i| cx.prog.done.get(i).copied().unwrap_or(0) < frames[i].count)
+                    .is_some_and(|i| frames[i].kind == FrameKind::Light)
+            }
+            _ => true,
+        }
+    }
+}
+
 pub enum StepRun {
     Wait { until: i64 },
     Mount(MountRun),
     Cap(CapRun),
     Capture(CaptureRun),
-    /// A step M1 can't run yet.
-    Todo(&'static str),
+    Track(TrackRun),
+    Align(AlignRun),
+    Focus(FocusRun),
+    Guide(GuideRun),
+    /// The cap opening before a sky step.
+    Opening(CapRun, Sky),
 }
 
 impl StepRun {
@@ -146,22 +208,22 @@ impl StepRun {
             StepKind::Park => StepRun::Mount(MountRun::start(true, cx)),
             StepKind::Unpark => StepRun::Mount(MountRun::start(false, cx)),
             StepKind::OpenCap => StepRun::Cap(CapRun::start(cx)),
-            StepKind::Capture => StepRun::Capture(CaptureRun::start(cx)),
-            StepKind::Track => StepRun::Todo("track"),
-            StepKind::Align => StepRun::Todo("align"),
-            StepKind::Focus => StepRun::Todo("focus"),
-            StepKind::Guide => StepRun::Todo("guide"),
+            StepKind::Capture => Sky::Capture.start(cx),
+            StepKind::Track => StepRun::Track(TrackRun::start(cx)),
+            StepKind::Align => Sky::Align.start(cx),
+            StepKind::Focus => Sky::Focus.start(cx),
+            StepKind::Guide => Sky::Guide { recal: false }.start(cx),
         }
     }
 
-    /// Start a recovery: Wait runs; the others come with M2.
+    /// Start a recovery, run as its step would.
     pub fn recovery(r: &Recovery, cx: &mut Cx) -> StepRun {
         match r {
             Recovery::Wait { s } => StepRun::Wait { until: cx.now + *s as i64 * 1000 },
-            Recovery::Track => StepRun::Todo("track"),
-            Recovery::Align => StepRun::Todo("align"),
-            Recovery::Focus => StepRun::Todo("focus"),
-            Recovery::Guide { .. } => StepRun::Todo("guide"),
+            Recovery::Track => StepRun::Track(TrackRun::start(cx)),
+            Recovery::Align => Sky::Align.start(cx),
+            Recovery::Focus => Sky::Focus.start(cx),
+            Recovery::Guide { recalibrate } => Sky::Guide { recal: *recalibrate }.start(cx),
         }
     }
 
@@ -172,7 +234,34 @@ impl StepRun {
             StepRun::Mount(m) => m.on(cx, ev),
             StepRun::Cap(c) => c.on(cx, ev),
             StepRun::Capture(c) => c.on(cx, ev),
-            StepRun::Todo(what) => Fail::config("not_implemented", format!("{what} is not implemented yet")),
+            StepRun::Track(t) => t.on(cx, ev),
+            StepRun::Align(a) => a.on(cx, ev),
+            StepRun::Focus(f) => f.on(cx, ev),
+            StepRun::Guide(g) => g.on(cx, ev),
+            StepRun::Opening(cap, sky) => match cap.on(cx, ev) {
+                Res::Done => {
+                    *self = sky.run(cx);
+                    self.on(cx, None)
+                }
+                r => r,
+            },
+        }
+    }
+
+    /// The attempt is over without success (a failure, a timeout, the job
+    /// leaving): stop what it left running, as the engine's own stop.
+    pub fn abandon(&self, cx: &mut Cx) {
+        match self {
+            StepRun::Capture(_) => {
+                if cx.world.capture_busy() && !cx.expected("capture") {
+                    cx.stop("capture", "capture_stop");
+                }
+            }
+            StepRun::Track(t) => t.abandon(cx),
+            StepRun::Align(a) => a.abandon(cx),
+            StepRun::Focus(f) => f.abandon(cx),
+            StepRun::Guide(g) => g.abandon(cx),
+            _ => {}
         }
     }
 
@@ -181,9 +270,12 @@ impl StepRun {
         match self {
             StepRun::Wait { .. } => "waiting".into(),
             StepRun::Mount(_) => format!("mount {}", if world.mount.is_empty() { "?" } else { &world.mount }),
-            StepRun::Cap(_) => "opening the cap".into(),
+            StepRun::Cap(_) | StepRun::Opening(..) => "opening the cap".into(),
             StepRun::Capture(c) => c.detail(world),
-            StepRun::Todo(what) => format!("{what}: not implemented"),
+            StepRun::Track(t) => t.detail(),
+            StepRun::Align(a) => a.detail(world),
+            StepRun::Focus(_) => world.focus.clone(),
+            StepRun::Guide(g) => g.detail(world),
         }
     }
 

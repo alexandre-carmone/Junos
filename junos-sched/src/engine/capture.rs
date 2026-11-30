@@ -14,6 +14,11 @@
 //! - At the end of a queue Capture sends `Idle` then `Complete`
 //!   (cameraprocess.cpp:1517-1525): an `Idle` with no `Complete` within 5 s
 //!   is a stop from outside the scheduler, which pauses the run.
+//! - Ekos' guiding aborting (or failing calibration) aborts the capture
+//!   (`CameraState::processGuidingFailed`, camerastate.cpp:205): a capture
+//!   `Aborted` within 10 s of one, either way round, fails `guide_lost`,
+//!   which runs the policy's `on_guide_lost` before the retry.
+//! - A failed meridian flip (`meridianFlipStatus` 6) fails the batch.
 
 use serde_json::json;
 
@@ -22,7 +27,10 @@ use super::world::{Ev, World};
 use super::Out;
 use super::persist::LogLevel;
 use crate::esq::build_esq;
-use crate::model::{FrameKind, Guider};
+use crate::model::{FrameKind, Guider, StepKind};
+
+/// A guide abort this close to a capture abort caused it.
+const GUIDE_LOST_MS: i64 = 10_000;
 
 /// Wait this long for `Idle` after the engine's own `capture_stop`.
 const STOP_WAIT_MS: i64 = 15_000;
@@ -39,6 +47,8 @@ enum Phase {
     Loading { until: i64 },
     Starting(Accept),
     Running,
+    /// Capture aborted at `at`: waiting for a guide abort to explain it.
+    Aborted { at: i64 },
     Finished,
 }
 
@@ -158,13 +168,36 @@ impl CaptureRun {
         if cx.expected("capture") {
             return Res::Pending;
         }
-        // M2: a guide abort within ±10 s runs the policy's on_guide_lost here.
+        if cx.guide_lost.is_some_and(|t| cx.now - t <= GUIDE_LOST_MS) {
+            return Self::guide_lost();
+        }
+        // The guide abort may come just after the capture's.
+        if cx.job.steps.iter().any(|s| s.kind == StepKind::Guide) {
+            self.phase = Phase::Aborted { at: cx.now };
+            return Res::Pending;
+        }
         Fail::step("capture_aborted", "Capture aborted")
     }
 
+    fn guide_lost() -> Res {
+        Fail::step("guide_lost", "Capture aborted: guiding was lost")
+    }
+
     pub fn on(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
+        if matches!(ev, Some(Ev::Flip(6))) && !matches!(self.phase, Phase::Finished) {
+            return Fail::step("flip_failed", "the meridian flip failed");
+        }
         match &mut self.phase {
             Phase::Finished => Res::Done,
+            Phase::Aborted { at } => {
+                if cx.guide_lost.is_some_and(|t| t >= *at - GUIDE_LOST_MS) {
+                    Self::guide_lost()
+                } else if cx.now - *at >= GUIDE_LOST_MS {
+                    Fail::step("capture_aborted", "Capture aborted")
+                } else {
+                    Res::Pending
+                }
+            }
             Phase::Stopping { until } => {
                 if !cx.world.capture_busy() {
                     self.load(cx);
@@ -262,6 +295,7 @@ impl CaptureRun {
             Phase::Loading { .. } => "loading the sequence".into(),
             Phase::Starting(_) => "starting Capture".into(),
             Phase::Running => world.capture.clone(),
+            Phase::Aborted { .. } => "Capture aborted".into(),
             Phase::Finished => "done".into(),
         }
     }
