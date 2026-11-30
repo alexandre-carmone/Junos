@@ -18,7 +18,7 @@
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
-use junos_sched::model::Plan;
+use junos_sched::model::{Guider, Plan};
 
 use crate::compat::{CameraSnapshot, FilterWheelSnapshot, JunosSchedSignals, SiteSnapshot};
 use crate::components::form::{sheet, FOOTER};
@@ -295,7 +295,10 @@ pub fn JunosScheduler(
                 <div class="flex items-center gap-1">
                     {link("kstars", |tr| tr.jsched_link_kstars)}
                     {link("online", |tr| tr.jsched_link_online)}
-                    {link("guider", |tr| tr.jsched_link_guider)}
+                    // junos-guider's link matters only to a rig it guides.
+                    <Show when=move || plan.with(|p| p.rigs.iter().any(|r| matches!(r.guider, Guider::Junos { .. })))>
+                        {link("guider", |tr| tr.jsched_link_guider)}
+                    </Show>
                 </div>
                 <span class="font-mono text-text-muted">{sun}</span>
             </div>
