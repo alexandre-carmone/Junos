@@ -11,8 +11,10 @@
 //! `waiting` for one to become eligible; `suspended` while KStars is away
 //! or not online (no commands, the job re-entered at its first step with
 //! its counts on return); `paused` by the user or by a stop from outside the
-//! scheduler (never retried); `safe_parked` after an `on_fail: stop` or too
-//! many aborts in a row; `stopped` at the end.
+//! scheduler (never retried); `safe_parked` after an `on_fail: stop`, too
+//! many aborts in a row or the mount parking or failing on its own;
+//! `stopped` at the end of the night. Which job runs, its constraints and
+//! the night's end are `select.rs`'s.
 //!
 //! A job runs its steps in order. A failed step follows its [`Policy`]: the
 //! retry delay (× attempt with `backoff`), then the `recovery` entries in
@@ -41,10 +43,13 @@ pub mod persist;
 pub mod world;
 
 mod capture;
+mod select;
 mod sky;
 mod steps;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_night;
 #[cfg(test)]
 mod tests_sky;
 
@@ -86,8 +91,9 @@ pub enum Input {
     KsAttached(bool),
     /// junos-guider text, raw (only its link state is read in M1).
     Guider(String),
-    /// `junos_sched_control {req, action, job?}`.
-    Control { req: Value, action: String, job: Option<String> },
+    /// `junos_sched_control {req, action, job?, id?}` (`id`: the alert an
+    /// `ack` acknowledges; all of them without).
+    Control { req: Value, action: String, job: Option<String>, id: Option<u64> },
     /// `junos_sched_plan_save {req, base_rev, plan}`.
     PlanSave { req: Value, base_rev: u64, plan: Value },
     /// A browser sent a stop (`capture_stop`, `mount_abort`, …) to KStars.
@@ -193,6 +199,10 @@ pub struct Engine {
     out:        Vec<Out>,
     notes:      Vec<(LogLevel, &'static str, String)>,
     good_batch: bool,
+    /// A batch ended: check the running job's constraints.
+    recheck:    bool,
+    /// The last minute's check (`select::check`).
+    last_check: i64,
     fresh:      Vec<LogLine>,
     // What to write or publish at the end of `handle`.
     dirty:      bool,
@@ -229,6 +239,8 @@ impl Engine {
             out: Vec::new(),
             notes: Vec::new(),
             good_batch: false,
+            recheck: false,
+            last_check: 0,
             fresh: Vec::new(),
             dirty: false,
             plan_dirty: false,
@@ -307,7 +319,7 @@ impl Engine {
                 self.link_changed();
             }
             Input::Guider(text) => self.world.apply_guider(&text),
-            Input::Control { req, action, job } => self.control(req, &action, job.as_deref()),
+            Input::Control { req, action, job, id } => self.control(req, &action, job.as_deref(), id),
             Input::PlanSave { req, base_rev, plan } => self.plan_save(req, base_rev, plan),
             Input::UserStop(ty) => {
                 self.user_stop = Some(self.now);
@@ -316,6 +328,9 @@ impl Engine {
                 }
             }
             Input::Tick => self.tick(),
+        }
+        if std::mem::take(&mut self.recheck) {
+            self.check_active();
         }
         self.pump();
         self.flush();
@@ -360,6 +375,7 @@ impl Engine {
         if ok {
             self.ks("get_profiles", json!({}));
             self.ks("get_states", json!({}));
+            self.ks("artificial_horizon_get", json!({}));
             if self.run == RunState::Suspended {
                 // Capture may have run on without us: its frames are not
                 // counted, and a load must not land on a busy queue.
@@ -395,12 +411,17 @@ impl Engine {
             }
         }
         self.drive(None);
+        if self.now - self.last_check >= select::CHECK_MS {
+            self.last_check = self.now;
+            self.check();
+        }
     }
 
     fn on_event(&mut self, ev: Ev) {
         match &ev {
             Ev::Connection => self.link_changed(),
             Ev::Dialog(p) => self.on_dialog(p),
+            Ev::Mount(s) => self.mount_safety(s),
             Ev::Guide(s) if matches!(s.as_str(), "Aborted" | "Calibration error") => {
                 let clock = self.clock();
                 let ours = self.expect.get("guide").is_some_and(|t| clock <= *t);
@@ -425,7 +446,7 @@ impl Engine {
         vec![json!({"job": null, "level": "error", "code": code, "text": text})]
     }
 
-    fn control(&mut self, req: Value, action: &str, job: Option<&str>) {
+    fn control(&mut self, req: Value, action: &str, job: Option<&str>, id: Option<u64>) {
         let errors = match action {
             "start" => self.start(),
             "stop" => {
@@ -460,7 +481,7 @@ impl Engine {
             }
             "reset_job" | "skip_job" => self.job_action(action, job),
             "ack" => {
-                for a in &mut self.st.alerts {
+                for a in self.st.alerts.iter_mut().filter(|a| id.is_none_or(|id| a.id == id)) {
                     a.acked = true;
                 }
                 self.dirty = true;
@@ -504,9 +525,15 @@ impl Engine {
         if self.link_ok {
             self.set_run(run, "");
             self.ks("get_states", json!({}));
+            self.ks("artificial_horizon_get", json!({}));
             if self.world.profile.is_none() {
                 self.ks("get_profiles", json!({}));
             }
+            if self.world.site.is_none() {
+                self.ks("astro_get_location", json!({}));
+            }
+            // The night is checked at the next tick.
+            self.last_check = 0;
         } else {
             self.susp = Some(Suspension { since: self.now, prev: run, restart: false, alerted: false });
             self.set_run(RunState::Suspended, "waiting for KStars to be online");
@@ -604,75 +631,6 @@ impl Engine {
         self.dirty = true;
     }
 
-    // ── Selection ──────────────────────────────────────────────────────
-
-    /// Why a job can't run now; `None` when it can.
-    fn why_not(&self, job: &Job) -> Option<&'static str> {
-        let prog = self.st.jobs.get(&job.id);
-        if !job.enabled {
-            return Some("disabled");
-        }
-        match prog.map(|p| p.status) {
-            Some(JobStatus::Done) => return Some("done"),
-            Some(JobStatus::Aborted) => return Some("aborted"),
-            Some(JobStatus::Error) => return Some("error"),
-            _ => {}
-        }
-        if self.invalid.contains(&job.id) {
-            return Some("invalid");
-        }
-        if job.kind == crate::model::JobKind::Library {
-            return Some("library");
-        }
-        if prog.and_then(|p| p.cooldown_until).is_some_and(|t| t > self.now) {
-            return Some("cooling");
-        }
-        match &self.world.profile {
-            None => return Some("profile_unknown"),
-            Some(p) if *p != job.rig => return Some("other_profile"),
-            _ => {}
-        }
-        self.constraints(job)
-    }
-
-    /// M2 evaluates altitude, horizon, dark, moon and the time window here.
-    fn constraints(&self, _job: &Job) -> Option<&'static str> {
-        None
-    }
-
-    fn finished(why: Option<&str>) -> bool {
-        matches!(why, Some("disabled" | "done" | "aborted" | "error" | "invalid" | "library"))
-    }
-
-    /// Start a job when the run has none.
-    fn pump(&mut self) {
-        if !matches!(self.run, RunState::Running | RunState::Waiting) || self.active.is_some() {
-            return;
-        }
-        let prefer = self.st.active.clone();
-        let pick = prefer
-            .and_then(|id| self.plan.jobs.iter().find(|j| j.id == id))
-            .filter(|j| self.why_not(j).is_none())
-            .or_else(|| self.plan.jobs.iter().find(|j| self.why_not(j).is_none()))
-            .map(|j| j.id.clone());
-        match pick {
-            Some(id) => {
-                self.start_job(&id);
-                // A step may be over at once (a mount already unparked).
-                self.drive(None);
-            }
-            None if self.plan.jobs.iter().all(|j| Self::finished(self.why_not(j))) => {
-                self.end_run("all jobs are finished");
-            }
-            None => {
-                if self.run != RunState::Waiting {
-                    self.log(LogLevel::Info, None, None, "waiting", "no job can run now");
-                }
-                self.set_run(RunState::Waiting, "no job can run now");
-            }
-        }
-    }
-
     fn start_job(&mut self, id: &str) {
         self.set_run(RunState::Running, "");
         self.st.active = Some(id.to_string());
@@ -732,9 +690,12 @@ impl Engine {
         for (level, code, text) in std::mem::take(&mut self.notes) {
             self.log(level, Some(&job_id), Some(step), code, text);
         }
-        if std::mem::take(&mut self.good_batch) && self.st.consecutive_aborts != 0 {
-            self.st.consecutive_aborts = 0;
-            self.dirty = true;
+        if std::mem::take(&mut self.good_batch) {
+            self.recheck = true;
+            if self.st.consecutive_aborts != 0 {
+                self.st.consecutive_aborts = 0;
+                self.dirty = true;
+            }
         }
         Some(r)
     }
@@ -1074,7 +1035,7 @@ impl Engine {
         self.drive_shutdown();
     }
 
-    /// The end of the run. M2 calls it at dawn too.
+    /// The end of the run: the mount parks with `park_at_end`.
     fn end_run(&mut self, reason: &str) {
         self.log(LogLevel::Info, None, None, "run_end", format!("run over: {reason}"));
         self.set_run(RunState::Stopped, reason);

@@ -106,7 +106,7 @@ impl SchedHandle {
             }),
             "junos_sched_control" => {
                 let job = p["job"].as_str().map(str::to_string);
-                self.send(Input::Control { req, action, job });
+                self.send(Input::Control { req, action, job, id: p["id"].as_u64() });
             }
             "junos_sched_library" => {
                 let _ = self.tx.send(Msg::Library { req, action });
@@ -261,6 +261,8 @@ mod tests {
         let h = SchedHandle { tx };
         assert!(h.from_browser(&msg("junos_sched_control", json!({"req": "a", "action": "start"}))));
         assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::Control { action, .. })) if action == "start"));
+        assert!(h.from_browser(&msg("junos_sched_control", json!({"req": "b", "action": "ack", "id": 7}))));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::Control { id: Some(7), .. }))));
         assert!(h.from_browser(&msg("junos_sched_plan_save", json!({"req": 1, "base_rev": 4, "plan": {}}))));
         assert!(matches!(rx.try_recv(), Ok(Msg::Engine(Input::PlanSave { base_rev: 4, .. }))));
         assert!(h.from_browser(&msg("junos_sched_library", json!({"req": 2, "action": "rescan"}))));

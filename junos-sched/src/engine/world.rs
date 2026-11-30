@@ -11,9 +11,12 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::astro::horizon::HorizonMask;
+
 /// The message types the engine reads; anything else is skipped before
 /// parsing (`World::wants`).
 const TYPES: &[&str] = &[
+    "artificial_horizon_get",
     "new_connection_state",
     "new_capture_state",
     "new_mount_state",
@@ -64,6 +67,8 @@ pub enum Ev {
     Profiles,
     Scheduler,
     Site,
+    /// An `artificial_horizon_get` reply.
+    Horizon,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -91,6 +96,8 @@ pub struct World {
     pub scheduler:  i64,
     /// (latitude, longitude east), degrees.
     pub site:       Option<(f64, f64)>,
+    /// KStars' artificial horizon, from the last `artificial_horizon_get`.
+    pub horizon:    Option<HorizonMask>,
     /// The running KStars profile: the first `selectedProfile` seen while
     /// online, forgotten on each online edge (CLAUDE.md pitfall 30).
     pub profile:    Option<String>,
@@ -114,11 +121,13 @@ impl World {
     }
 
     /// KStars attached or left. A new session says nothing of the old one's
-    /// states, so they go (the site stays: it is the observatory's).
+    /// states, so they go (the site and its horizon stay: they are the
+    /// observatory's).
     pub fn set_attached(&mut self, on: bool) {
         let site = self.site;
+        let horizon = self.horizon.take();
         let guider = self.guider;
-        *self = World { attached: on, site, guider, ..World::default() };
+        *self = World { attached: on, site, horizon, guider, ..World::default() };
     }
 
     pub fn apply_guider(&mut self, text: &str) {
@@ -235,6 +244,12 @@ impl World {
                     evs.push(Ev::Site);
                 }
             }
+            "artificial_horizon_get" => {
+                if let Some(mask) = HorizonMask::from_reply(p) {
+                    self.horizon = Some(mask);
+                    evs.push(Ev::Horizon);
+                }
+            }
             "get_profiles" => {
                 if let Some(s) = p["selectedProfile"].as_str() {
                     if self.online && self.profile.is_none() && !s.is_empty() {
@@ -321,7 +336,10 @@ mod tests {
         assert_eq!(w.props[&("Cap".to_string(), "CAP_PARK".to_string())].0, 1);
         w.apply(r#"{"type":"astro_get_location","payload":{"latitude":48.8,"longitude":2.3}}"#);
         assert_eq!(w.site, Some((48.8, 2.3)));
+        assert_eq!(w.apply(r#"{"type":"artificial_horizon_get","payload":[{"name":"Trees","enabled":true,"ceiling":false,
+            "points":[{"az":0,"alt":20},{"az":90,"alt":20}]}]}"#), vec![Ev::Horizon]);
         w.set_attached(false);
         assert_eq!((w.capture.as_str(), w.site), ("", Some((48.8, 2.3))));
+        assert!(w.horizon.as_ref().is_some_and(|h| h.blocks(45.0, 10.0) && !h.blocks(180.0, 10.0)));
     }
 }

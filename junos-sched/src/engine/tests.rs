@@ -58,7 +58,7 @@ impl H {
     }
 
     pub(super) fn control(&mut self, action: &str, job: Option<&str>) -> Value {
-        self.input(Input::Control { req: json!("r1"), action: action.into(), job: job.map(str::to_string) });
+        self.input(Input::Control { req: json!("r1"), action: action.into(), job: job.map(str::to_string), id: None });
         self.reply()
     }
 

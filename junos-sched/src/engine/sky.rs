@@ -260,6 +260,11 @@ impl AlignRun {
         Res::Pending
     }
 
+    /// Slewing to the target before the solve.
+    pub fn tracking(&self) -> bool {
+        self.track.is_some()
+    }
+
     pub fn abandon(&self, cx: &mut Cx) {
         match &self.track {
             Some(t) => t.abandon(cx),

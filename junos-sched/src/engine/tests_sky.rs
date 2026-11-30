@@ -19,7 +19,7 @@ fn light(kinds: Vec<StepKind>, count: u32) -> Plan {
 }
 
 impl H {
-    fn mount(&mut self, status: &str) {
+    pub(super) fn mount(&mut self, status: &str) {
         self.ks("new_mount_state", json!({"status": status}));
     }
     fn at(&mut self, ra_deg: f64, de_deg: f64) {
@@ -111,8 +111,8 @@ fn a_slew_that_never_starts_is_rejected() {
 }
 
 #[test]
-fn a_slew_that_stops_short_or_parks_fails() {
-    for last in ["Idle", "Parked", "Error"] {
+fn a_slew_that_stops_short_or_fails_is_retried() {
+    for last in ["Idle", "Parking", "Error"] {
         let mut h = H::new(light(vec![StepKind::Track, StepKind::Capture], 2));
         h.online();
         h.mount("Tracking");
