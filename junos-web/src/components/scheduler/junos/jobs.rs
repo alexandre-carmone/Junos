@@ -13,7 +13,7 @@ use crate::dom::event_target_checked;
 use crate::i18n::{t, Lang, Translations};
 
 use super::super::altitude::{altitude_chart, Night, Track};
-use super::labels::{countdown, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms};
+use super::labels::{countdown, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms, why_not_text};
 use super::Ctl;
 
 /// A job's run status, as `junos_sched_state.jobs[]` reports it.
@@ -196,7 +196,7 @@ fn job_card(
 
     // Why it doesn't run, its last error, its cooldown and aborts.
     let notes = move || st.with(|s| {
-        let why = reason_text(&s["why_not"]);
+        let why = why_not_text(tr, &s["why_not"]);
         let err = reason_text(&s["last_error"]);
         let cooldown = to_ms(&s["cooldown_until"]).filter(|t| *t > now.get()).map(hms);
         let aborts = s["aborts"].as_u64().filter(|a| *a > 0);

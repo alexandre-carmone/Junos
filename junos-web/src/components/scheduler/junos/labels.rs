@@ -117,6 +117,23 @@ pub fn reason_text(v: &Value) -> Option<String> {
     Some(s).filter(|s| !s.is_empty())
 }
 
+/// Why a job doesn't run (`junos_sched_state.jobs[].why_not`, a code) in
+/// the page's language; `None` when the card already says it — its status
+/// (done, aborted, error) or its unticked box (disabled). An unknown code
+/// shows as sent.
+pub fn why_not_text(tr: &'static Translations, v: &Value) -> Option<String> {
+    let label = match v.as_str()? {
+        "" | "disabled" | "done" | "aborted" | "error" => return None,
+        "invalid" => tr.jsched_why_invalid,
+        "library" => tr.jsched_why_library,
+        "cooling" => tr.jsched_why_cooling,
+        "profile_unknown" => tr.jsched_why_profile_unknown,
+        "other_profile" => tr.jsched_why_other_profile,
+        other => return Some(other.to_string()),
+    };
+    Some(label.to_string())
+}
+
 /// A validation issue (`model::validate`'s `code`) in the page's language,
 /// with the row or step its English text names.
 pub fn issue_text(tr: &'static Translations, code: &str, text: &str) -> String {
