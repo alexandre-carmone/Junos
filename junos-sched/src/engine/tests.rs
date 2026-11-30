@@ -665,6 +665,27 @@ fn a_stop_is_kept_over_a_restart() {
 }
 
 #[test]
+fn a_park_under_way_is_kept_over_a_restart() {
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.run_batch();
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.ks("new_mount_state", json!({"status": "Error"}));
+    assert_eq!(h.state()["run"], "safe_parked");
+    assert!(h.e.persisted().parking);
+    // The server restarts before the mount says Parked.
+    let mut h2 = H::with(darks(5), Some(h.e.persisted().clone()));
+    h2.now = h.now + 60_000;
+    h2.online();
+    h2.ks("new_mount_state", json!({"status": "Tracking"}));
+    h2.advance(1);
+    assert!(types(&h2.sent()).contains(&"mount_park".to_string()));
+    h2.ks("new_mount_state", json!({"status": "Parked"}));
+    h2.advance(1);
+    assert!(!h2.e.persisted().parking);
+}
+
+#[test]
 fn a_safe_park_starts_over_after_a_kstars_drop() {
     let mut h = H::new(darks_with(3, final_fail(OnFail::Stop)));
     started(&mut h);

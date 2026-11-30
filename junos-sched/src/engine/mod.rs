@@ -437,6 +437,10 @@ impl Engine {
             }
             Intent::Stopped => {}
         }
+        if self.st.parking {
+            self.shutdown = Some(Shutdown { sent: None, probed: false });
+            self.log(LogLevel::Warn, None, None, "restart_park", "server restarted while parking: the mount parks once KStars is online");
+        }
     }
 
     fn link_changed(&mut self) {
@@ -1469,6 +1473,10 @@ impl Engine {
 
     /// Persist and publish what changed.
     fn flush(&mut self) {
+        if self.st.parking != self.shutdown.is_some() {
+            self.st.parking = self.shutdown.is_some();
+            self.dirty = true;
+        }
         if std::mem::take(&mut self.plan_dirty) {
             let json = serde_json::to_string(&self.plan).unwrap_or_default();
             self.out.push(Out::Persist { file: PersistFile::Plan, json });

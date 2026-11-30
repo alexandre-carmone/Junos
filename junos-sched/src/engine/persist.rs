@@ -141,6 +141,9 @@ pub struct Persisted {
     pub jobs:               BTreeMap<String, JobProgress>,
     /// Job aborts in a row, whatever the job; a good batch resets it.
     pub consecutive_aborts: u32,
+    /// A park the run asked for (a safe park, the night's end) is not
+    /// confirmed yet: a restart parks again.
+    pub parking:            bool,
     pub log:                VecDeque<LogLine>,
     pub alerts:             Vec<Alert>,
     pub next_alert:         u64,
