@@ -24,7 +24,8 @@
 //!   every browser: it carries the request's `req`, and a browser keeps only
 //!   its own.
 //!
-//! `junos_sched_library` (M4) is answered `not_implemented` for now.
+//! `junos_sched_library` goes to the calibration library
+//! (`sched_library.rs`), whose scans run beside the engine.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,12 +33,13 @@ use std::time::Duration;
 use junos_sched::engine::{Engine, EngineCfg, Input, LogLevel, Out, PersistFile, Persisted, World};
 use junos_sched::model::Plan;
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 use crate::guider::GuiderLink;
 use crate::hub::Hub;
+use crate::sched_library::{Index, Library};
 use crate::taskqueue::write_atomic;
 
 /// Message types the scheduler takes from browsers.
@@ -53,6 +55,8 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum Msg {
     Engine(Input),
     Library { req: Value, action: String },
+    /// A library scan is over.
+    Scanned(Index),
 }
 
 /// The way in: cheap to clone, never blocks.
@@ -142,8 +146,9 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".junos-scheduler"))
 }
 
-/// The scheduler's queue, drained by `spawn`'s task.
-pub struct Inbox(mpsc::UnboundedReceiver<Msg>);
+/// The scheduler's queue, drained by `spawn`'s task (which also queues
+/// its own library scans on it).
+pub struct Inbox(mpsc::UnboundedReceiver<Msg>, mpsc::UnboundedSender<Msg>);
 
 /// The scheduler's way in, made before its task since the guider link taps
 /// into it.
@@ -151,12 +156,13 @@ pub fn inbox() -> (SchedHandle, Inbox) {
     let (tx, rx) = mpsc::unbounded_channel();
     // The engine's stickies go out on its first input.
     let _ = tx.send(Msg::Engine(Input::Tick));
-    (SchedHandle { tx }, Inbox(rx))
+    (SchedHandle { tx: tx.clone() }, Inbox(rx, tx))
 }
 
 /// Start the task on `inbox`, its engine rebuilt from `dir`'s `plan.json`
-/// and `state.json`, its junos-guider calls made through `guider`.
-pub fn spawn(hub: Hub, dir: PathBuf, guider: GuiderLink, inbox: Inbox) {
+/// and `state.json`, its junos-guider calls made through `guider`; the
+/// library folder defaults to `<captures>/Calibration`.
+pub fn spawn(hub: Hub, dir: PathBuf, captures: PathBuf, guider: GuiderLink, inbox: Inbox) {
     let esq_dir = dir.join("esq");
     if let Err(e) = std::fs::create_dir_all(&esq_dir) {
         error!("Scheduler folder {} unusable: {e}", esq_dir.display());
@@ -166,7 +172,10 @@ pub fn spawn(hub: Hub, dir: PathBuf, guider: GuiderLink, inbox: Inbox) {
     info!("Scheduler: {} job(s), plan rev {}, in {}", plan.jobs.len(), plan.rev, dir.display());
     let cfg = EngineCfg { utc_offset_min: utc_offset_min(), esq_dir: esq_dir.to_string_lossy().into_owned() };
     let engine = Engine::new(plan, state, cfg);
-    tokio::spawn(run(engine, inbox.0, hub, guider, dir));
+    let mut library = Library::new(dir.join("library.json"), captures);
+    let Inbox(rx, tx) = inbox;
+    library.scan(None, engine.plan(), &tx);
+    tokio::spawn(run(engine, library, rx, tx, hub, guider, dir));
 }
 
 /// A JSON file, or `None`; one that doesn't parse is set aside as
@@ -201,7 +210,8 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-async fn run(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<Msg>, hub: Hub, guider: GuiderLink, dir: PathBuf) {
+async fn run(mut engine: Engine, mut library: Library, mut rx: mpsc::UnboundedReceiver<Msg>,
+             tx: mpsc::UnboundedSender<Msg>, hub: Hub, guider: GuiderLink, dir: PathBuf) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -216,13 +226,17 @@ async fn run(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<Msg>, hub: Hub,
             }
         };
         let outs = match msg {
-            Msg::Engine(input) => engine.handle(now_ms(), input),
-            Msg::Library { req, action } => {
-                let text = format!("library {action} is not implemented yet");
-                let reply = json!({"type": "junos_sched_reply", "payload": {"req": req, "ok": false, "rev": engine.plan().rev,
-                    "errors": [{"job": null, "level": "error", "code": "not_implemented", "text": text}]}});
-                vec![Out::Publish { text: reply.to_string() }]
+            Msg::Engine(input) => {
+                let (rev, tick) = (engine.plan().rev, input == Input::Tick);
+                let outs = engine.handle(now_ms(), input);
+                // A new plan may need other sets, or name another folder.
+                if engine.plan().rev != rev || (tick && library.due(engine.run_state())) {
+                    library.scan(None, engine.plan(), &tx);
+                }
+                outs
             }
+            Msg::Library { req, action } => library.asked(req, &action, engine.plan(), &tx),
+            Msg::Scanned(index) => library.scanned(index, engine.plan(), now_ms(), &tx),
         };
         for line in engine.drain_log() {
             let job = line.job.as_deref().unwrap_or("-");
@@ -271,6 +285,7 @@ async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
 mod tests {
     use super::*;
     use crate::hub::Outbound;
+    use serde_json::json;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -347,7 +362,7 @@ mod tests {
         let mut browser = hub.subscribe();
         let (sched, inbox) = inbox();
         let guider = GuiderLink::spawn(hub.clone(), "ws://127.0.0.1:1".into(), Some(sched.clone()));
-        spawn(hub.clone(), dir.clone(), guider, inbox);
+        spawn(hub.clone(), dir.clone(), dir.join("captures"), guider, inbox);
 
         let plan = json!({
             "rigs": [{"profile": "Sim", "camera": "CCD Simulator"}],
@@ -380,7 +395,7 @@ mod tests {
 
         // The stickies are in the replay; the run is on disk.
         let snap = hub.replay_snapshot().await.join("\n");
-        for t in ["junos_sched_plan", "junos_sched_state", "junos_sched_log"] {
+        for t in ["junos_sched_plan", "junos_sched_state", "junos_sched_log", "junos_sched_library"] {
             assert!(snap.contains(t), "{t} replayed");
         }
         let saved: Persisted = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();

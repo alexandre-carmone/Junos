@@ -11,6 +11,7 @@ mod kstars_ws;
 mod planning;
 mod proxy;
 mod sched;
+mod sched_library;
 mod skymap;
 mod stack;
 mod starfind;
@@ -106,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
     stack.clone().spawn(hub.clone());
 
     // The internal scheduler; creates ~/.junos-scheduler/esq/.
-    sched::spawn(hub.clone(), sched::dir(), guider.clone(), sched_inbox);
+    sched::spawn(hub.clone(), sched::dir(), config.resolved_captures_dir(), guider.clone(), sched_inbox);
 
     let state = AppState {
         hub,

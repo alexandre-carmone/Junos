@@ -137,7 +137,7 @@ fn parent_of(root: &Path, p: &Path) -> Option<String> {
     p.parent().map(|par| relative_to(root, par))
 }
 
-fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -145,11 +145,11 @@ fn mtime_secs(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-fn extension(p: &Path) -> String {
+pub(crate) fn extension(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).unwrap_or_default()
 }
 
-fn is_fits_ext(ext: &str) -> bool {
+pub(crate) fn is_fits_ext(ext: &str) -> bool {
     matches!(ext, "fits" | "fit" | "fts")
 }
 
@@ -449,17 +449,17 @@ fn image_resize_jpeg(bytes: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
 // first 8 bytes are `END     ` (rest spaces). Data starts at the next 2880
 // boundary.
 
-const FITS_BLOCK: usize = 2880;
+pub(crate) const FITS_BLOCK: usize = 2880;
 const FITS_RECORD: usize = 80;
 
 #[derive(Debug, Clone)]
-struct FitsCard {
-    key: String,
-    value: String,
-    comment: String,
+pub(crate) struct FitsCard {
+    pub(crate) key: String,
+    pub(crate) value: String,
+    pub(crate) comment: String,
 }
 
-fn parse_fits_header(bytes: &[u8]) -> Result<Vec<FitsCard>, String> {
+pub(crate) fn parse_fits_header(bytes: &[u8]) -> Result<Vec<FitsCard>, String> {
     if bytes.len() < FITS_RECORD { return Err("file too short".into()); }
     let mut rows = Vec::new();
     let mut i = 0;
@@ -529,7 +529,7 @@ fn split_value_comment(s: &str) -> (&str, &str) {
     }
 }
 
-fn header_get<'a>(rows: &'a [FitsCard], key: &str) -> Option<&'a str> {
+pub(crate) fn header_get<'a>(rows: &'a [FitsCard], key: &str) -> Option<&'a str> {
     rows.iter().find(|c| c.key == key).map(|c| c.value.as_str())
 }
 
@@ -958,7 +958,7 @@ fn debayer_superpixel(floats: &[f32], w: usize, h: usize, pattern: &str) -> ([Ve
     (out, cw, ch)
 }
 
-fn find_header_end(bytes: &[u8]) -> Result<usize, String> {
+pub(crate) fn find_header_end(bytes: &[u8]) -> Result<usize, String> {
     let mut i = 0;
     while i + FITS_RECORD <= bytes.len() {
         if &bytes[i..i + 3] == b"END" && bytes[i + 3..i + 8].iter().all(|&b| b == b' ') {
