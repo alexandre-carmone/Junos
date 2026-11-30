@@ -2152,5 +2152,22 @@
   "jsched_set_darks": "Darks per set",
   "jsched_set_bias": "Bias per set",
   "jsched_set_max_age": "Older frames don't count after",
-  "jsched_set_temp_tol": "Temperature tolerance"
+  "jsched_set_temp_tol": "Temperature tolerance",
+  "jsched_lib_today": "today",
+  "jsched_lib_days": "d ago",
+  "jsched_lib_not_scanned": "Not scanned yet",
+  "jsched_lib_complete": "nothing missing",
+  "jsched_lib_missing_n": "missing",
+  "jsched_lib_sets_n": "sets",
+  "jsched_lib_details": "Details",
+  "jsched_lib_scanning": "Scanning…",
+  "jsched_lib_rescan": "Rescan",
+  "jsched_lib_missing": "Missing for the plan",
+  "jsched_lib_nothing_missing": "Every dark and bias set the plan needs is there.",
+  "jsched_lib_old": "too old",
+  "jsched_lib_sets": "In the library",
+  "jsched_lib_empty": "No darks or bias in the folder.",
+  "jsched_lib_hint": "One dark set per light exposure, gain, offset, binning and temperature, one bias set per gain, offset, binning and temperature. Flats are jobs of their own.",
+  "jsched_lib_add_job": "Add a library job",
+  "jsched_lib_update_job": "Update the library job"
 }

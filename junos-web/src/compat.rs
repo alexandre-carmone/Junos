@@ -492,6 +492,9 @@ pub struct JunosSchedSignals {
     pub state: RwSignal<serde_json::Value>,
     /// The log lines, oldest first as the relay keeps them.
     pub log: RwSignal<serde_json::Value>,
+    /// The calibration library's summary (`junos_sched_library`), `Null`
+    /// until the first scan.
+    pub library: RwSignal<serde_json::Value>,
     /// The latest `junos_sched_reply`s by `req` (`ws_helpers::sched_reply`).
     pub replies: RwSignal<Vec<(String, serde_json::Value)>>,
 }
@@ -501,6 +504,7 @@ pub fn derive_junos_sched(store: &DeviceStore) -> JunosSchedSignals {
         plan: store.sched_plan,
         state: store.sched_state,
         log: store.sched_log,
+        library: store.sched_library,
         replies: store.sched_replies,
     }
 }

@@ -482,7 +482,9 @@ translations! {
     jsched_set_night, jsched_set_light_sun, jsched_set_dawn_sun, jsched_set_park_at_end, jsched_set_aborts,
     jsched_set_max_aborts, jsched_set_max_consecutive, jsched_set_library, jsched_set_filler,
     jsched_set_filler_hint, jsched_set_library_dir, jsched_set_darks, jsched_set_bias, jsched_set_max_age,
-    jsched_set_temp_tol,
+    jsched_set_temp_tol, jsched_lib_today, jsched_lib_days, jsched_lib_not_scanned, jsched_lib_complete, jsched_lib_missing_n,
+    jsched_lib_sets_n, jsched_lib_details, jsched_lib_scanning, jsched_lib_rescan, jsched_lib_missing, jsched_lib_nothing_missing,
+    jsched_lib_old, jsched_lib_sets, jsched_lib_empty, jsched_lib_hint, jsched_lib_add_job, jsched_lib_update_job,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────

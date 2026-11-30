@@ -2242,5 +2242,22 @@
   "jsched_set_darks": "Darks par série",
   "jsched_set_bias": "Bias par série",
   "jsched_set_max_age": "Les poses plus vieilles ne comptent plus après",
-  "jsched_set_temp_tol": "Tolérance de température"
+  "jsched_set_temp_tol": "Tolérance de température",
+  "jsched_lib_today": "aujourd’hui",
+  "jsched_lib_days": "j",
+  "jsched_lib_not_scanned": "Pas encore analysée",
+  "jsched_lib_complete": "rien ne manque",
+  "jsched_lib_missing_n": "manquantes",
+  "jsched_lib_sets_n": "séries",
+  "jsched_lib_details": "Détails",
+  "jsched_lib_scanning": "Analyse…",
+  "jsched_lib_rescan": "Réanalyser",
+  "jsched_lib_missing": "Manquant pour le plan",
+  "jsched_lib_nothing_missing": "Toutes les séries de darks et de bias du plan sont là.",
+  "jsched_lib_old": "trop anciens",
+  "jsched_lib_sets": "Dans la bibliothèque",
+  "jsched_lib_empty": "Aucun dark ni bias dans le dossier.",
+  "jsched_lib_hint": "Une série de darks par pose, gain, offset, binning et température des lights, une série de bias par gain, offset, binning et température. Les flats sont des tâches à part.",
+  "jsched_lib_add_job": "Ajouter une tâche bibliothèque",
+  "jsched_lib_update_job": "Mettre à jour la tâche bibliothèque"
 }

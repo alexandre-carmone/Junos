@@ -5,12 +5,14 @@
 //! log — one scrolling column on phones, jobs | alerts + log from `md` — and
 //! a pinned footer with Add job and the run's buttons. The job editor
 //! (`job_editor.rs`, its steps and their policies in `steps.rs`), the rigs
-//! (`rig.rs`) and the plan's settings (`settings.rs`) open as sheets.
+//! (`rig.rs`), the plan's settings (`settings.rs`) and the calibration
+//! library (`library.rs`, from its card above the alerts) open as sheets.
 //!
 //! Inbound (stickies the relay replays): `junos_sched_plan {plan}`,
-//! `junos_sched_state`, `junos_sched_log {lines}`, plus `junos_sched_event`
-//! and `junos_sched_reply {req, ok, errors, rev}`.
-//! Outbound: `junos_sched_control {req, action, job?}` and
+//! `junos_sched_state`, `junos_sched_log {lines}`, `junos_sched_library`,
+//! plus `junos_sched_event` and `junos_sched_reply {req, ok, errors, rev}`.
+//! Outbound: `junos_sched_control {req, action, job?}`,
+//! `junos_sched_library {req, action}` and
 //! `junos_sched_plan_save {req, base_rev, plan}` — every edit (a job, a rig,
 //! the settings, a reorder) sends the whole plan, built from
 //! `junos_sched::model`, which the server echoes once saved.
@@ -33,6 +35,7 @@ mod frames;
 mod job_editor;
 mod jobs;
 mod labels;
+mod library;
 mod rig;
 mod rows;
 mod settings;
@@ -41,6 +44,7 @@ mod steps;
 use activity::{JunosAlerts, JunosLog};
 use job_editor::{JobDraft, JobEditorSheet};
 use jobs::JunosJobs;
+use library::{LibraryCard, LibrarySheet};
 use rig::RigSheet;
 use settings::PlanSettingsSheet;
 use steps::PolicySheet;
@@ -204,6 +208,7 @@ pub fn JunosScheduler(
     let editor_open = RwSignal::new(false);
     let rigs_open = RwSignal::new(false);
     let settings_open = RwSignal::new(false);
+    let library_open = RwSignal::new(false);
     let policy_open = RwSignal::new(None::<usize>);
     // A new job runs on the running profile's rig, else the first one.
     let new_job = move |target: Option<(String, f64, f64)>| {
@@ -282,7 +287,7 @@ pub fn JunosScheduler(
     });
     // The last request's refusal, while no sheet shows its own.
     let outcome = move || {
-        let open = editor_open.get() || rigs_open.get() || settings_open.get();
+        let open = editor_open.get() || rigs_open.get() || settings_open.get() || library_open.get();
         ctl.last.get().filter(|_| !open).and_then(|req| ctl.refusal(&req, tr()))
     };
 
@@ -328,6 +333,7 @@ pub fn JunosScheduler(
                         lg:grid-cols-[minmax(0,1fr)_400px] md:grid-rows-[minmax(0,1fr)]">
                 <JunosJobs plan=plan state=junos.state now=now site=site ctl=ctl on_edit=on_edit lang=lang />
                 <div class="flex flex-col gap-3 md:min-h-0">
+                    <LibraryCard library=junos.library on_open=Callback::new(move |()| library_open.set(true)) lang=lang />
                     <JunosAlerts state=junos.state ctl=ctl lang=lang />
                     <JunosLog log=junos.log lang=lang />
                 </div>
@@ -402,6 +408,12 @@ pub fn JunosScheduler(
             <Show when=move || settings_open.get()>
                 {sheet(move || tr().jsched_settings, move || settings_open.set(false), view! {
                     <PlanSettingsSheet ctl=ctl on_close=Callback::new(move |()| settings_open.set(false)) lang=lang />
+                })}
+            </Show>
+            <Show when=move || library_open.get()>
+                {sheet(move || tr().jsched_set_library, move || library_open.set(false), view! {
+                    <LibrarySheet library=junos.library ctl=ctl
+                                  on_close=Callback::new(move |()| library_open.set(false)) lang=lang />
                 })}
             </Show>
             {move || policy_open.get().filter(|_| editor_open.get()).map(|idx| {

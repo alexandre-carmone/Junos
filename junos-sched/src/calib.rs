@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{FrameKind, JobKind, LibraryRules, Plan};
+use crate::model::{Frame, FrameKind, JobKind, LibraryRules, Plan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +115,29 @@ pub struct CalKey {
     pub temp:     Option<f64>,
     /// Darks only, s.
     pub exposure: Option<f64>,
+}
+
+/// A bias frame's exposure, s: the shortest most drivers accept.
+pub const BIAS_EXPOSURE: f64 = 0.001;
+
+impl CalKey {
+    /// A Library job's row shooting `count` frames of this set.
+    pub fn frame(&self, count: u32) -> Frame {
+        Frame {
+            kind: match self.kind {
+                CalKind::Bias => FrameKind::Bias,
+                CalKind::Dark => FrameKind::Dark,
+                CalKind::Flat => FrameKind::Flat,
+            },
+            exposure: self.exposure.unwrap_or(BIAS_EXPOSURE),
+            count,
+            bin: self.bin,
+            gain: self.gain,
+            offset: self.offset,
+            temp: self.temp,
+            ..Frame::default()
+        }
+    }
 }
 
 /// Why a set is short.
@@ -330,7 +353,7 @@ pub fn parse_iso_ms(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Frame, Job, Rig};
+    use crate::model::{Job, Rig};
 
     const DAY: i64 = 86_400_000;
     const NOW: i64 = 1_764_460_000_000;
@@ -518,6 +541,11 @@ mod tests {
         let missing: Vec<(CalKind, Option<f64>, u32, u32)> =
             s.missing.iter().map(|m| (m.key.kind, m.key.exposure, m.have, m.need)).collect();
         assert_eq!(missing, [(CalKind::Bias, None, 5, 50), (CalKind::Dark, Some(120.0), 0, 20)]);
+
+        // A Library job's rows for them.
+        let rows: Vec<(FrameKind, f64, u32, Option<f64>)> =
+            s.missing.iter().map(|m| m.key.frame(m.need - m.have)).map(|f| (f.kind, f.exposure, f.count, f.temp)).collect();
+        assert_eq!(rows, [(FrameKind::Bias, BIAS_EXPOSURE, 45, Some(-10.0)), (FrameKind::Dark, 120.0, 20, Some(-10.0))]);
 
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["missing"][0]["reason"], "none");
