@@ -547,30 +547,44 @@ fn a_kstars_drop_while_held_restarts_the_job_from_its_first_step() {
 }
 
 #[test]
-fn another_job_starting_keeps_the_hold() {
-    let mut p = junos_plan(vec![StepKind::Focus, StepKind::Guide, StepKind::Capture], 5, 5);
-    let mut darks = p.jobs[0].clone();
-    darks.id = "darks".into();
-    darks.target = None;
-    darks.steps = vec![Step::new(StepKind::Capture)];
-    darks.frames = vec![Frame { kind: FrameKind::Dark, exposure: 6000.0, count: 1, ..Frame::default() }];
-    p.jobs.push(darks);
+fn another_job_starting_drops_the_hold() {
+    let mut p = junos_plan(vec![StepKind::Track, StepKind::Guide, StepKind::Capture], 5, 5);
+    let mut b = p.jobs[0].clone();
+    b.id = "b".into();
+    b.target = Some(Target { name: "M 42".into(), ra_h: 5.588, dec_deg: -5.39, pa_deg: None });
+    b.steps = vec![Step::new(StepKind::Track), Step::new(StepKind::Capture)];
+    b.frames = vec![Frame { kind: FrameKind::Light, exposure: 10.0, count: 1, ..Frame::default() }];
+    p.jobs.push(b);
     let mut h = running(p);
-    h.ks("new_focus_state", json!({"status": "In Progress"}));
-    h.ks("new_focus_state", json!({"status": "Complete"}));
+    h.ks("new_mount_state", json!({"status": "Slewing"}));
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(3);
     let (id, _) = h.call("guide");
     h.gok(&id);
     h.gstate("Guiding");
     h.settled();
     h.run_batch();
+    h.seqv(1, 5);
     h.gdetach();
     h.capture("Idle");
-    // The darks run meanwhile; the light job is still held.
-    assert_eq!(h.state()["active"]["job"], "darks");
-    h.run_batch();
-    h.advance(300);
-    assert_eq!(job(&h)["aborts"], 1, "its 5 min ran out");
-    assert_eq!(job(&h)["last_error"]["code"], "guider_gone");
+    // B runs meanwhile, slewing to its own target: A's hold goes.
+    assert_eq!(h.state()["active"]["job"], "b");
+    assert!(h.has_log("hold_dropped"));
+    h.gstate("Stopped");
+    h.ks("new_mount_state", json!({"status": "Slewing"}));
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(3);
+    assert_eq!(h.shoot(), 1);
+    // A starts over from its Track step, its count kept and no abort.
+    assert_eq!(h.state()["active"]["job"], "cal");
+    assert_eq!(h.step_kind(), "track");
+    assert!(types(&h.sent()).contains(&"mount_goto_rade".to_string()));
+    let j = job(&h);
+    assert_eq!((j["aborts"].as_u64(), j["done"].clone()), (Some(0), json!([1])));
+    h.ks("new_mount_state", json!({"status": "Slewing"}));
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(3);
+    h.call("guide");
 }
 
 #[test]

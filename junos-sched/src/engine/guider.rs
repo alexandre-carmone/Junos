@@ -468,8 +468,8 @@ impl Engine {
     /// run). Back within 5 min, the job runs again from its Guide step; else
     /// it aborts. The hold goes, and the job re-enters at its first step,
     /// when KStars leaves or Ekos goes offline meanwhile (the pointing is no
-    /// longer known), and with no abort when the job is skipped, reset or
-    /// deleted.
+    /// longer known), and with no abort when another job starts or the job
+    /// is skipped, reset or deleted.
     pub(super) fn guider_hold(&mut self) {
         if let Some(h) = &self.ghold {
             if !matches!(self.run, RunState::Running | RunState::Waiting | RunState::Suspended) {
@@ -513,12 +513,16 @@ impl Engine {
     }
 
     /// The step job `id` starts at: its Guide step when it waited for
-    /// junos-guider, else the first.
+    /// junos-guider, else the first. Another job starting drops the hold,
+    /// with no abort: it may move the mount or stop the guider, so the held
+    /// job starts over from its first step.
     pub(super) fn held_step(&mut self, id: &str) -> usize {
-        if self.ghold.as_ref().is_none_or(|h| h.job != id) {
+        let Some(h) = self.ghold.take() else { return 0 };
+        if h.job != id {
+            self.log(LogLevel::Info, Some(&h.job), None, "hold_dropped",
+                "another job started: this one starts over from its first step");
             return 0;
         }
-        self.ghold = None;
         self.log(LogLevel::Info, Some(id), None, "guider_back", "junos-guider is back: guiding again");
         self.active_job()
             .and_then(|j| j.steps.iter().position(|s| s.kind == StepKind::Guide))
