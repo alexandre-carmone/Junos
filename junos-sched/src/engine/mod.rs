@@ -10,7 +10,8 @@
 //! The run (`RunState`): `idle` until a Start, then `running` a job or
 //! `waiting` for one to become eligible; `suspended` while KStars is away
 //! or not online (no commands, the job re-entered at its first step with
-//! its counts on return); `paused` by the user or by a stop from outside the
+//! its counts on return, paused instead on another night; the night's end
+//! meanwhile stops it); `paused` by the user or by a stop from outside the
 //! scheduler (never retried); `safe_parked` after an `on_fail: stop`, too
 //! many aborts in a row or the mount parking or failing on its own;
 //! `stopped` at the end of the night. Which job runs, its constraints and
@@ -465,10 +466,18 @@ impl Engine {
                 self.ks("capture_stop", json!({}));
                 self.expect.insert("capture", self.clock() + steps::EXPECT_STOP_MS);
                 let prev = self.susp.take().map_or(RunState::Running, |s| s.prev);
-                self.run = prev;
-                self.reason_code = "";
-                self.reason.clear();
-                self.log(LogLevel::Info, None, None, "link_back", "KStars is back: the run goes on");
+                if night_of(self.now, self.cfg.utc_offset_min) != self.st.night {
+                    // Another night: as after a restart, the user decides.
+                    self.set_run(RunState::Paused, "night_over_while_away", "the night changed while KStars was away");
+                    self.st.intent = Intent::Paused;
+                    self.log(LogLevel::Warn, None, None, "night_over_while_away",
+                        "KStars is back on another night: the run is paused, Resume to go on");
+                } else {
+                    self.run = prev;
+                    self.reason_code = "";
+                    self.reason.clear();
+                    self.log(LogLevel::Info, None, None, "link_back", "KStars is back: the run goes on");
+                }
             }
         } else if matches!(self.run, RunState::Running | RunState::Waiting) {
             self.deactivate(JobStatus::Idle, false);

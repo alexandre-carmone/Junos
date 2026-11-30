@@ -338,3 +338,58 @@ fn a_whole_night() {
     }
     assert!(log.iter().all(|l| l.level < LogLevel::Warn), "a clean night");
 }
+
+/// When the sun rises past `alt` from Paris, the first time after `from`.
+fn sun_rising(from: i64, alt: f64) -> i64 {
+    use crate::astro::twilight::{sun_crossing, Crossing};
+    let jd = jd_of(from);
+    let c = sun_crossing(jd, jd + 1.0, PARIS.0, PARIS.1, alt, Crossing::Rising).unwrap();
+    ((c - 2_440_587.5) * 86_400_000.0) as i64
+}
+
+#[test]
+fn a_run_suspended_at_dawn_ends_with_the_night() {
+    let mut p = setting_plan();
+    p.jobs[0].constraints = Constraints::default();
+    let mut h = H::new(p);
+    h.now = sun_rising(T0, -6.0) - 10 * 60_000;
+    h.online();
+    h.site();
+    h.take();
+    h.control("start", None);
+    h.run_batch();
+    h.input(Input::KsAttached(false));
+    assert_eq!(h.state()["run"], "suspended");
+    h.advance(9 * 60);
+    assert_eq!(h.state()["run"], "suspended");
+    h.advance(2 * 60);
+    assert_eq!((h.state()["run"].as_str(), h.state()["reason_code"].as_str()), (Some("stopped"), Some("night_over")));
+    // KStars back: nothing resumes.
+    h.take();
+    h.online();
+    assert!(!types(&h.sent()).contains(&"capture_load_sequence_file".to_string()));
+    assert_eq!(h.state()["run"], "stopped");
+}
+
+#[test]
+fn kstars_back_on_another_night_pauses_the_run() {
+    let mut p = setting_plan();
+    p.jobs[0].constraints = Constraints::default();
+    let mut h = H::new(p);
+    h.online();
+    h.take();
+    h.control("start", None);
+    h.run_batch();
+    h.input(Input::KsAttached(false));
+    // Back the next afternoon, no tick between (no site: no dawn known).
+    h.now += 18 * HOUR;
+    h.take();
+    h.online();
+    let s = h.state();
+    assert_eq!((s["run"].as_str(), s["reason_code"].as_str()), (Some("paused"), Some("night_over_while_away")));
+    assert_eq!(h.e.persisted().intent, Intent::Paused);
+    assert!(!types(&h.sent()).contains(&"mount_goto_rade".to_string()));
+    // Resume starts the new night.
+    assert_eq!(h.control("resume", None)["ok"], true);
+    assert_eq!(h.e.persisted().night, night_of(h.now, 0));
+}

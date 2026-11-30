@@ -21,7 +21,7 @@
 use super::flats;
 use super::sky::sep_deg;
 use super::steps::StepRun;
-use super::{Engine, JobStatus, LogLevel, Phase, RunState};
+use super::{night_of, Engine, JobStatus, LogLevel, Phase, RunState};
 use crate::astro::astro::{eq_to_altaz, gmst_deg, lst_deg};
 use crate::astro::coords::J2000;
 use crate::astro::ephemeris::moon;
@@ -192,6 +192,12 @@ impl Engine {
     /// The minute's checks: the running job's constraints, then the night.
     pub(super) fn check(&mut self) {
         self.check_active();
+        // A run suspended by a link loss ends with its night (a restart's
+        // wait has its own deadline).
+        if self.run == RunState::Suspended && self.susp.as_ref().is_some_and(|s| !s.restart) && self.night_ended() {
+            self.susp = None;
+            return self.end_night("night_over", "the night ended while KStars was away");
+        }
         if !matches!(self.run, RunState::Running | RunState::Waiting) {
             return;
         }
@@ -212,6 +218,15 @@ impl Engine {
         self.deactivate(JobStatus::Idle, true);
         self.stop_capture();
         self.stop_guider();
+    }
+
+    /// While suspended: another night began, or dawn came with no sky flats
+    /// ahead. (Before dawn the jobs can't be judged: KStars is away.)
+    fn night_ended(&self) -> bool {
+        if night_of(self.now, self.cfg.utc_offset_min) != self.st.night {
+            return true;
+        }
+        self.world.site.is_some_and(|s| is_dawn(self.now, s, &self.plan.settings)) && !self.dawn_flats_ahead()
     }
 
     /// Some job could still run before dawn.
