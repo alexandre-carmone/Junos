@@ -586,6 +586,14 @@ fn plan_saves_check_the_revision_and_the_running_job() {
     q.settings.max_aborts_per_job = 9;
     assert_eq!(save(&mut h, 1, &q)["ok"], true);
     assert_eq!(h.e.plan().rev, 2);
+    // Not the job's rig, nor who guides on it.
+    let mut r = q.clone();
+    r.rigs.push(crate::model::Rig { profile: "Other".into(), ..r.rigs[0].clone() });
+    r.jobs[0].rig = "Other".into();
+    assert_eq!(save(&mut h, 2, &r)["errors"][0]["code"], "running_job");
+    let mut r = q.clone();
+    r.rigs[0].guider = crate::model::Guider::Junos { dither_every: 1, pixels: 3.0, ra_only: false, settle: Default::default() };
+    assert_eq!(save(&mut h, 2, &r)["errors"][0]["code"], "running_job");
 }
 
 #[test]

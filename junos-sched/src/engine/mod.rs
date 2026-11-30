@@ -740,17 +740,21 @@ impl Engine {
         if let Some(a) = &self.active {
             let old = self.plan.jobs.iter().find(|j| j.id == a.job);
             let same = new.jobs.iter().find(|j| j.id == a.job);
+            // Who guides it is read as each step and batch starts (a junos
+            // rig's batches carry no dithers): it can't change mid-job.
+            let junos_of = |plan: &Plan, j: &Job| guider::junos(plan.rigs.iter().find(|r| r.profile == j.rig));
             // A Library job's rows are the engine's; the filler is no plan job.
             let unchanged = match (old, same) {
                 _ if a.job == FILLER => true,
-                (Some(o), Some(n)) if o.kind == JobKind::Library => {
-                    n.kind == JobKind::Library && o.rig == n.rig && o.steps == n.steps
+                (Some(o), Some(n)) => {
+                    let rows = o.kind == JobKind::Library || o.frames == n.frames;
+                    n.kind == o.kind && rows && o.rig == n.rig && o.steps == n.steps
+                        && junos_of(&self.plan, o) == junos_of(&new, n)
                 }
-                (Some(o), Some(n)) => o.frames == n.frames && o.steps == n.steps,
                 _ => false,
             };
             if !unchanged {
-                return self.reply(req, Self::refusal("running_job", "the running job's frames and steps can't change"));
+                return self.reply(req, Self::refusal("running_job", "the running job's frames, steps, rig and guider can't change"));
             }
         }
         new.rev = self.plan.rev + 1;
