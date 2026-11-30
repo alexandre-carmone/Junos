@@ -173,6 +173,37 @@ fn unconnected_gear_is_connected_and_a_busy_guider_stopped_once() {
 }
 
 #[test]
+fn a_busy_guider_is_guided_again_once_it_says_stopped() {
+    // stop_capture answers at once; the dither in progress ends with the
+    // exposure that was out.
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    h.gstate("Guiding");
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "Cannot initiate guide while dither is in progress");
+    let (id, _) = h.call("stop_capture");
+    h.gok(&id);
+    assert!(h.calls().is_empty(), "not before it stopped");
+    assert_eq!(h.state()["active"]["detail"], "guider_stopping");
+    h.gstate("Stopped");
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.step_kind(), "capture");
+
+    // A daemon that never says it stopped is asked again after 15 s.
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    h.gstate("Guiding");
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "Cannot initiate guide while dither is in progress");
+    let (id, _) = h.call("stop_capture");
+    h.gok(&id);
+    h.advance(14);
+    assert!(h.calls().is_empty());
+    h.advance(1);
+    h.call("guide");
+}
+
+#[test]
 fn a_guide_that_never_settles_times_out() {
     let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1);
     p.jobs[0].steps[0].policy = Some(Policy { retries: 0, timeout_s: 0, ..Policy::default_for(&StepKind::Guide) });

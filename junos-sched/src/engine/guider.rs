@@ -12,7 +12,10 @@
 //!   (`set_connected {connected:true}` connects the gear; it answers when
 //!   the gear is up, up to 3 min with INDI) and with "Cannot initiate guide
 //!   while … is in progress" (`stop_capture` ends the guide or dither under
-//!   way, with a `SettleDone` "Stopped capturing").
+//!   way, with a `SettleDone` "Stopped capturing"). `stop_capture` answers
+//!   `0` at once, but with an exposure out the guide or dither stays in
+//!   progress until that frame is back (`engine/control.rs`
+//!   `stop_capturing`): the step waits for the app state `Stopped`.
 //! - `CalibrationFailed` leaves PHD2's controller waiting with no
 //!   `SettleDone` until a stop: the step sends `stop_capture` on leaving.
 //! - The relay answers `-32603` at once while the daemon is away.
@@ -135,6 +138,9 @@ enum Phase {
     Connecting { id: String, until: i64 },
     /// `stop_capture` sent, then `guide` again.
     Stopping { id: String },
+    /// `stop_capture` answered: `guide` again once the daemon says
+    /// `Stopped` (`until` at most).
+    Draining { until: i64 },
     /// `guide` accepted: waiting for `SettleDone`.
     Settling,
 }
@@ -204,9 +210,15 @@ impl JunosGuideRun {
             },
             Phase::Stopping { id } => match reply_to(ev, id) {
                 Some(Err((-32603, m))) => return link_failure(&m),
-                Some(_) => self.guide(cx),
+                Some(_) if !guider_busy(cx.world) => self.guide(cx),
+                Some(_) => self.phase = Phase::Draining { until: cx.now + EXPECT_STOP_MS },
                 None => {}
             },
+            Phase::Draining { until } => {
+                if !guider_busy(cx.world) || cx.now >= *until {
+                    self.guide(cx);
+                }
+            }
             Phase::Settling => match ev {
                 Some(Ev::GuiderEvent { name, payload }) if name == "SettleDone" => {
                     return if payload["Status"].as_i64() == Some(0) {
@@ -238,7 +250,7 @@ impl JunosGuideRun {
         match self.phase {
             Phase::Away => ("guider_away", String::new()),
             Phase::Connecting { .. } => ("guider_connecting", String::new()),
-            Phase::Stopping { .. } => ("guider_stopping", String::new()),
+            Phase::Stopping { .. } | Phase::Draining { .. } => ("guider_stopping", String::new()),
             Phase::Calling { .. } | Phase::Settling => ("guide", w.guider_app.clone()),
         }
     }
