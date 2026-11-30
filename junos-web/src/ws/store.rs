@@ -191,7 +191,7 @@ pub struct DeviceStore {
     /// The calibration library (`junos_sched_library`).
     pub sched_library: RwSignal<serde_json::Value>,
     /// The log lines `[{t, level, job, step, code, text}]` in the order the
-    /// relay keeps them, `junos_sched_event`s appended; at most 300.
+    /// relay keeps them (`junos_sched_log`, the last 300).
     pub sched_log: RwSignal<serde_json::Value>,
     /// `junos_sched_reply {req, ok, errors, rev}` by `req`, the last 20.
     pub sched_replies: RwSignal<Vec<(String, serde_json::Value)>>,
@@ -1591,22 +1591,12 @@ impl DeviceStore {
             }
 
             // junos-server's scheduler (`junos-server/src/sched.rs`): the
-            // stickies the relay replays, the log's deltas, and the replies
+            // stickies the relay replays, and the replies
             // (every browser gets every reply; a page waits for its `req`).
             "junos_sched_plan" => self.sched_plan.set(payload["plan"].clone()),
             "junos_sched_state" => self.sched_state.set(payload.clone()),
             "junos_sched_library" => self.sched_library.set(payload.clone()),
             "junos_sched_log" => self.sched_log.set(payload["lines"].clone()),
-            "junos_sched_event" => self.sched_log.update(|lines| {
-                if !lines.is_array() {
-                    *lines = serde_json::Value::Array(Vec::new());
-                }
-                if let Some(v) = lines.as_array_mut() {
-                    v.push(payload.clone());
-                    let extra = v.len().saturating_sub(300);
-                    v.drain(..extra);
-                }
-            }),
             "junos_sched_reply" => {
                 let req = payload["req"].as_str().unwrap_or_default().to_string();
                 self.sched_replies.update(|v| {

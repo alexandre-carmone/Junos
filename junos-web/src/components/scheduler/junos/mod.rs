@@ -10,7 +10,7 @@
 //!
 //! Inbound (stickies the relay replays): `junos_sched_plan {plan}`,
 //! `junos_sched_state`, `junos_sched_log {lines}`, `junos_sched_library`,
-//! plus `junos_sched_event` and `junos_sched_reply {req, ok, errors, rev}`.
+//! plus `junos_sched_reply {req, ok, errors, rev}`.
 //! Outbound: `junos_sched_control {req, action, job?}`,
 //! `junos_sched_library {req, action}` and
 //! `junos_sched_plan_save {req, base_rev, plan}` — every edit (a job, a rig,
