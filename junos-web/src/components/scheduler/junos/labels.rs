@@ -138,6 +138,7 @@ pub fn why_not_text(tr: &'static Translations, v: &Value) -> Option<String> {
         "below_alt" => tr.jsched_why_below_alt,
         "horizon" => tr.jsched_why_horizon,
         "moon" => tr.jsched_why_moon,
+        "guider_away" => tr.jsched_why_guider_away,
         other => return Some(other.to_string()),
     };
     Some(label.to_string())
@@ -207,6 +208,11 @@ pub fn detail_text(tr: &'static Translations, active: &Value) -> Option<String> 
         "align_slewing" => tr.jsched_detail_align_slewing,
         "guide_stopping" => tr.jsched_detail_guide_stopping,
         "guide_clearing" => tr.jsched_detail_guide_clearing,
+        "guider_away" => tr.jsched_detail_guider_away,
+        "guider_connecting" => tr.jsched_detail_guider_connecting,
+        "guider_stopping" => tr.jsched_detail_guider_stopping,
+        "capture_dithering" => tr.jsched_detail_capture_dithering,
+        "capture_reguiding" => tr.jsched_detail_capture_reguiding,
         other => return Some(other.to_string()),
     };
     Some(label.to_string())
