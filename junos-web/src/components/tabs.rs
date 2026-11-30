@@ -69,6 +69,7 @@ pub fn TabContent(
         Memo::new(move |_| cs.with(|c| c.status.clone()))
     };
     let scheduler_snapshot = compat::derive_scheduler(&store);
+    let junos_sched = compat::derive_junos_sched(&store);
     let focal_length_mm = {
         let ts = store.telescope_settings;
         Signal::derive(move || ts.get().focal_length_mm)
@@ -179,6 +180,7 @@ pub fn TabContent(
             <div class="absolute inset-0 z-[40] md:right-[var(--tab-strip-w)]">
                 <SchedulerTab scheduler=scheduler_snapshot site=site camera=camera filter_wheel=filter_wheel
                               capture_settings=store.capture_settings online=store.online file_reply=store.file_reply
+                              junos=junos_sched
                               options=store.options devices=store.devices
                               indi_properties=store.indi_properties send=Arc::clone(&send_scheduler) />
             </div>

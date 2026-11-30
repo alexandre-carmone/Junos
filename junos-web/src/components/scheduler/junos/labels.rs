@@ -1,0 +1,170 @@
+//! Junos mode: labels for the run states, job statuses and step kinds
+//! junos-server sends, and the times its state carries.
+
+use junos_sched::model::{FrameKind, StepKind};
+use serde_json::Value;
+
+use crate::i18n::Translations;
+
+/// Label and badge class for `junos_sched_state.run`.
+pub fn run_label(tr: &'static Translations, run: &str) -> (&'static str, &'static str) {
+    match run {
+        "running" => (tr.jsched_run_running, "badge badge--ok"),
+        "waiting" => (tr.jsched_run_waiting, "badge badge--info"),
+        "suspended" => (tr.jsched_run_suspended, "badge badge--warn"),
+        "paused" => (tr.jsched_run_paused, "badge badge--warn"),
+        "safe_parked" => (tr.jsched_run_safe_parked, "badge badge--err"),
+        "stopped" => (tr.jsched_run_stopped, "badge"),
+        _ => (tr.jsched_run_idle, "badge"),
+    }
+}
+
+/// The run holds the rig: anything but idle or stopped.
+pub fn run_active(run: &str) -> bool {
+    !matches!(run, "" | "idle" | "stopped")
+}
+
+/// Label and text colour for a job's status; an unknown one as sent.
+pub fn job_status_label(tr: &'static Translations, status: &str) -> (String, &'static str) {
+    let (label, cls) = match status {
+        "" | "idle" => (tr.jsched_job_idle, "text-text-muted"),
+        "waiting" => (tr.jsched_job_waiting, "text-text"),
+        "running" => (tr.jsched_job_running, "text-state-ok"),
+        "paused" => (tr.jsched_job_paused, "text-state-warn"),
+        "cooldown" | "cooling" => (tr.jsched_job_cooldown, "text-state-warn"),
+        "aborted" => (tr.jsched_job_aborted, "text-state-warn"),
+        "error" => (tr.jsched_job_error, "text-state-err"),
+        "skipped" => (tr.jsched_job_skipped, "text-text-muted"),
+        "done" | "complete" => (tr.jsched_job_done, "text-text-blue"),
+        other => return (other.to_string(), "text-text"),
+    };
+    (label.to_string(), cls)
+}
+
+/// A step kind's `"type"` tag (`model::StepKind`'s serde name).
+pub fn kind_tag(kind: &StepKind) -> &'static str {
+    match kind {
+        StepKind::Unpark => "unpark",
+        StepKind::Track => "track",
+        StepKind::Align => "align",
+        StepKind::Focus => "focus",
+        StepKind::Guide => "guide",
+        StepKind::Capture => "capture",
+        StepKind::Park => "park",
+        StepKind::OpenCap => "open_cap",
+        StepKind::Wait { .. } => "wait",
+    }
+}
+
+/// A step kind by its tag, as the state's `active.kind` names it.
+pub fn kind_label(tr: &'static Translations, tag: &str) -> &'static str {
+    match tag {
+        "unpark" => tr.jsched_step_unpark,
+        "track" => tr.jsched_step_track,
+        "align" => tr.jsched_step_align,
+        "focus" => tr.jsched_step_focus,
+        "guide" => tr.jsched_step_guide,
+        "capture" => tr.jsched_step_capture,
+        "park" => tr.jsched_step_park,
+        "open_cap" => tr.jsched_step_open_cap,
+        "wait" => tr.jsched_step_wait,
+        _ => "?",
+    }
+}
+
+pub fn frame_kind_label(kind: FrameKind) -> &'static str {
+    match kind {
+        FrameKind::Light => "Light",
+        FrameKind::Dark => "Dark",
+        FrameKind::Bias => "Bias",
+        FrameKind::Flat => "Flat",
+    }
+}
+
+/// A time from the state as Unix ms: the server's unix seconds, or ms
+/// already (anything past 1e11 can't be seconds).
+pub fn to_ms(v: &Value) -> Option<f64> {
+    let x = v.as_f64().filter(|x| x.is_finite() && *x > 0.0)?;
+    Some(if x < 1e11 { x * 1000.0 } else { x })
+}
+
+/// "HH:MM:SS", local time.
+pub fn hms(ms: f64) -> String {
+    let d = js_sys::Date::new(&ms.into());
+    format!("{:02}:{:02}:{:02}", d.get_hours(), d.get_minutes(), d.get_seconds())
+}
+
+/// Time left as "m:ss", or "h:mm:ss" past the hour; "0:00" once over.
+pub fn countdown(ms_left: f64) -> String {
+    let s = (ms_left / 1000.0).max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// A reason the server gives — a string, a list of them, or an object with a
+/// `text` — as one line.
+pub fn reason_text(v: &Value) -> Option<String> {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(reason_text).collect::<Vec<_>>().join(" \u{00b7} "),
+        Value::Object(o) => o.get("text").and_then(reason_text).unwrap_or_else(|| v.to_string()),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    Some(s).filter(|s| !s.is_empty())
+}
+
+/// A validation issue (`model::validate`'s `code`) in the page's language,
+/// with the row or step its English text names.
+pub fn issue_text(tr: &'static Translations, code: &str, text: &str) -> String {
+    let label = match code {
+        "job_id" => tr.jsched_issue_job_id,
+        "job_id_duplicate" => tr.jsched_issue_job_id_duplicate,
+        "rig_missing" => tr.jsched_issue_rig_missing,
+        "rig_duplicate" => tr.jsched_issue_rig_duplicate,
+        "no_capture" => tr.jsched_issue_no_capture,
+        "needs_target" => tr.jsched_issue_needs_target,
+        "no_frames" => tr.jsched_issue_no_frames,
+        "frame_count" => tr.jsched_issue_frame_count,
+        "frame_exposure" => tr.jsched_issue_frame_exposure,
+        "sky_flat_alone" => tr.jsched_issue_sky_flat_alone,
+        "sky_flat_adu" => tr.jsched_issue_sky_flat_adu,
+        "after_guide" => tr.jsched_issue_after_guide,
+        "open_cap_no_cap" => tr.jsched_issue_open_cap_no_cap,
+        _ => return text.to_string(),
+    };
+    // "row 3: …" names a frame row; "Track needs a target" / "Align after
+    // Guide …" a step.
+    if let Some(row) = text.strip_prefix("row ").and_then(|r| r.split(':').next()) {
+        return format!("#{row} \u{00b7} {label}");
+    }
+    match code {
+        "needs_target" | "after_guide" => {
+            let step = text.split_whitespace().next().unwrap_or_default().to_lowercase();
+            format!("{} \u{00b7} {label}", kind_label(tr, &step))
+        }
+        _ => label.to_string(),
+    }
+}
+
+/// One error from a `junos_sched_reply`: a string, or an issue object.
+pub fn reply_error(tr: &'static Translations, e: &Value) -> String {
+    match e {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => {
+            let text = o.get("text").and_then(Value::as_str).unwrap_or_default();
+            let msg = match o.get("code").and_then(Value::as_str) {
+                Some(code) => issue_text(tr, code, text),
+                None => text.to_string(),
+            };
+            match o.get("job").and_then(Value::as_str) {
+                Some(job) => format!("{job}: {msg}"),
+                None => msg,
+            }
+        }
+        other => other.to_string(),
+    }
+}

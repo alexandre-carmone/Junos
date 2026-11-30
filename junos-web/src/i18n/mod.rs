@@ -435,6 +435,21 @@ translations! {
     // Guide tab — Ekos settings, Use junos guider
     guider_use_junos_guider, guider_use_junos_note, guider_restart_profile,
     guider_pier_unknown, guider_frame_alt, guider_unknown_error, guider_ga_banner, guider_ga_banner_open,
+    // Scheduler › Junos mode
+    jsched_mode_kstars, jsched_mode_junos, jsched_junos_busy, jsched_kstars_busy, jsched_run_idle,
+    jsched_run_running, jsched_run_waiting, jsched_run_suspended, jsched_run_paused, jsched_run_safe_parked,
+    jsched_run_stopped, jsched_link_kstars, jsched_link_online, jsched_link_guider, jsched_btn_start,
+    jsched_btn_pause, jsched_btn_resume, jsched_btn_stop, jsched_btn_stop_confirm, jsched_refused,
+    jsched_alerts, jsched_ack, jsched_no_jobs, jsched_calibration, jsched_enabled, jsched_attempt,
+    jsched_recovering, jsched_why_not, jsched_cooldown_until, jsched_aborts, jsched_reset_job,
+    jsched_reset_hint, jsched_skip_job, jsched_skip_hint, jsched_job_idle, jsched_job_waiting,
+    jsched_job_running, jsched_job_paused, jsched_job_cooldown, jsched_job_aborted, jsched_job_error,
+    jsched_job_skipped, jsched_job_done, jsched_step_unpark, jsched_step_track, jsched_step_align,
+    jsched_step_focus, jsched_step_guide, jsched_step_capture, jsched_step_park, jsched_step_open_cap,
+    jsched_step_wait, jsched_issue_job_id, jsched_issue_job_id_duplicate, jsched_issue_rig_missing,
+    jsched_issue_rig_duplicate, jsched_issue_no_capture, jsched_issue_needs_target, jsched_issue_no_frames,
+    jsched_issue_frame_count, jsched_issue_frame_exposure, jsched_issue_sky_flat_alone,
+    jsched_issue_sky_flat_adu, jsched_issue_after_guide, jsched_issue_open_cap_no_cap,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────

@@ -1,0 +1,267 @@
+//! Junos mode: the job cards — the plan's jobs in priority order, each with
+//! its run status from `junos_sched_state.jobs` (matched by id).
+
+use leptos::prelude::*;
+use serde_json::Value;
+
+use junos_sched::model::{Job, Plan};
+
+use crate::compat::SiteSnapshot;
+use crate::components::form::{CARD, CARD_TITLE, CHECK};
+use crate::components::sky::{fmt_dec, fmt_ra};
+use crate::dom::event_target_checked;
+use crate::i18n::{t, Lang, Translations};
+
+use super::super::altitude::{altitude_chart, Night, Track};
+use super::labels::{countdown, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms};
+use super::Ctl;
+
+/// A job's run status, as `junos_sched_state.jobs[]` reports it.
+fn job_state(state: &Value, id: &str) -> Value {
+    state["jobs"].as_array().into_iter().flatten()
+        .find(|j| j["id"].as_str() == Some(id))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The numbers of a per-row array (`done`, `total`), or one number.
+fn per_row(v: &Value) -> Vec<u64> {
+    match v {
+        Value::Array(a) => a.iter().map(|x| x.as_u64().unwrap_or(0)).collect(),
+        other => other.as_u64().into_iter().collect(),
+    }
+}
+
+/// Edit the plan the server last sent and save it.
+fn edit_plan(ctl: Ctl, edit: impl FnOnce(&mut Plan)) {
+    let mut plan = ctl.plan_untracked();
+    edit(&mut plan);
+    ctl.save(&plan);
+}
+
+#[component]
+pub fn JunosJobs(
+    plan: Memo<Plan>,
+    state: RwSignal<Value>,
+    /// Ticks every second, for the countdowns.
+    now: RwSignal<f64>,
+    #[prop(into)] site: Signal<SiteSnapshot>,
+    ctl: Ctl,
+    lang: RwSignal<Lang>,
+) -> impl IntoView {
+    let tr = move || t(lang.get());
+    let jobs = Memo::new(move |_| plan.with(|p| p.jobs.clone()));
+    let max_aborts = Memo::new(move |_| plan.with(|p| p.settings.max_aborts_per_job));
+
+    view! {
+        <div class=format!("{CARD} md:min-h-0")>
+            <span class=CARD_TITLE>
+                {move || format!("{} \u{00b7} {}", tr().sched_jobs_section, jobs.with(Vec::len))}
+            </span>
+            // Tonight's altitude of every job with a target.
+            {move || {
+                let tracks: Vec<Track> = jobs.with(|js| js.iter().enumerate().filter_map(|(i, j)| {
+                    let target = j.target.as_ref()?;
+                    Some(Track { ra_deg: target.ra_h * 15.0, dec_deg: target.dec_deg, window: None,
+                                 label: Some(format!("#{}", i + 1)) })
+                }).collect());
+                (!tracks.is_empty()).then(|| {
+                    let site = site.get();
+                    view! { <div class="shrink-0">{altitude_chart(Night::tonight(&site), site, tracks, None, None, tr())}</div> }
+                })
+            }}
+            <div class="flex flex-col gap-2 md:flex-1 md:min-h-0 md:overflow-y-auto [overscroll-behavior:contain]">
+                {move || {
+                    let tr = tr();
+                    let list = jobs.get();
+                    if list.is_empty() {
+                        return view! {
+                            <div class="py-8 px-4 text-center text-sm text-text-faint">{tr.jsched_no_jobs}</div>
+                        }.into_any();
+                    }
+                    let n = list.len();
+                    list.into_iter().enumerate()
+                        .map(|(i, job)| job_card(i, n, job, state, now, max_aborts, ctl, tr))
+                        .collect::<Vec<_>>()
+                        .into_any()
+                }}
+            </div>
+        </div>
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn job_card(
+    i: usize,
+    n: usize,
+    job: Job,
+    state: RwSignal<Value>,
+    now: RwSignal<f64>,
+    max_aborts: Memo<u32>,
+    ctl: Ctl,
+    tr: &'static Translations,
+) -> impl IntoView {
+    let id = job.id.clone();
+    let st = {
+        let id = id.clone();
+        Memo::new(move |_| state.with(|s| job_state(s, &id)))
+    };
+    let active = {
+        let id = id.clone();
+        Memo::new(move |_| state.with(|s| {
+            (s["active"]["job"].as_str() == Some(id.as_str())).then(|| (s["active"].clone(), s["batch"].clone()))
+        }))
+    };
+    let status = move || st.with(|s| s["status"].as_str().unwrap_or_default().to_string());
+
+    let where_ = match &job.target {
+        Some(target) => format!("{} {}", fmt_ra(target.ra_h * 15.0), fmt_dec(target.dec_deg)),
+        None => tr.jsched_calibration.to_string(),
+    };
+    let disabled = !job.enabled;
+    let frames = job.frames.clone();
+    let counts: Vec<u64> = frames.iter().map(|f| u64::from(f.count)).collect();
+
+    // Done / total over every row, then per row.
+    let progress = {
+        let counts = counts.clone();
+        move || st.with(|s| {
+            let done = per_row(&s["done"]);
+            let total = Some(per_row(&s["total"])).filter(|t| !t.is_empty()).unwrap_or_else(|| counts.clone());
+            (done, total)
+        })
+    };
+    let bar = {
+        let progress = progress.clone();
+        move || {
+            let (done, total) = progress();
+            let (d, t): (u64, u64) = (done.iter().sum(), total.iter().sum());
+            let pct = if t > 0 { (d * 100 / t).min(100) } else { 0 };
+            view! {
+                <div class="flex items-center gap-2">
+                    <div class="flex-1 h-1.5 rounded-full bg-border-strong overflow-hidden">
+                        <div class="h-full rounded-full bg-accent-cyan" style=format!("width:{pct}%")></div>
+                    </div>
+                    <span class="shrink-0 font-mono text-xs text-text-muted">{format!("{d}/{t}")}</span>
+                </div>
+            }
+        }
+    };
+    let rows = move || {
+        let (done, total) = progress();
+        frames.iter().enumerate().map(|(r, f)| {
+            let filter = f.filter.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
+            let d = done.get(r).copied().unwrap_or(0);
+            let t = total.get(r).copied().unwrap_or(u64::from(f.count));
+            let cls = if d >= t && t > 0 { "chip h-6 px-2 text-xs font-mono text-text-blue" } else { "chip h-6 px-2 text-xs font-mono" };
+            view! { <span class=cls>{format!("{}{filter} {}s {d}/{t}", frame_kind_label(f.kind), f.exposure)}</span> }
+        }).collect::<Vec<_>>()
+    };
+
+    // The step the run is on, when this job is the active one.
+    let steps = job.steps.clone();
+    let active_line = move || active.get().map(|(a, b)| {
+        let tag = a["kind"].as_str().unwrap_or_default().to_string();
+        let step = a["step"].as_u64().map(|s| format!("{}. ", s + 1)).unwrap_or_default();
+        let label = Some(kind_label(tr, &tag)).filter(|l| *l != "?").map(str::to_string)
+            .or_else(|| a["step"].as_u64().and_then(|s| steps.get(s as usize))
+                .map(|s| kind_label(tr, super::labels::kind_tag(&s.kind)).to_string()))
+            .unwrap_or(tag);
+        let attempt = match (a["attempt"].as_u64(), a["of"].as_u64()) {
+            (Some(n), Some(of)) if of > 1 => Some(format!("{} {n}/{of}", tr.jsched_attempt)),
+            _ => None,
+        };
+        let recovering = a["recovering"].as_bool().unwrap_or(false)
+            || a["recovering"].as_str().is_some_and(|s| !s.is_empty());
+        let deadline = to_ms(&a["deadline"]).map(|d| countdown(d - now.get()));
+        let detail = reason_text(&a["detail"]);
+        let batch = match (b["row"].as_u64(), b["seqv"].as_u64(), b["planned"].as_u64()) {
+            (Some(row), Some(seqv), Some(planned)) => Some(format!("#{} {seqv}/{planned}", row + 1)),
+            _ => None,
+        };
+        view! {
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                <span class="text-accent-cyan font-semibold">{format!("\u{25b6} {step}{label}")}</span>
+                {attempt.map(|s| view! { <span class="font-mono text-state-warn">{s}</span> })}
+                {recovering.then(|| view! { <span class="text-state-warn">{tr.jsched_recovering}</span> })}
+                {batch.map(|s| view! { <span class="font-mono text-text-muted">{s}</span> })}
+                {deadline.map(|s| view! { <span class="font-mono text-text-muted">{format!("\u{23f1} {s}")}</span> })}
+                {detail.map(|s| view! { <span class="text-text-muted">{s}</span> })}
+            </div>
+        }
+    });
+
+    // Why it doesn't run, its last error, its cooldown and aborts.
+    let notes = move || st.with(|s| {
+        let why = reason_text(&s["why_not"]);
+        let err = reason_text(&s["last_error"]);
+        let cooldown = to_ms(&s["cooldown_until"]).filter(|t| *t > now.get()).map(hms);
+        let aborts = s["aborts"].as_u64().filter(|a| *a > 0);
+        view! {
+            {why.map(|w| view! { <span class="text-xs text-text-muted">{format!("{} {w}", tr.jsched_why_not)}</span> })}
+            {err.map(|e| view! { <span class="text-xs text-state-err">{format!("\u{26a0} {e}")}</span> })}
+            {(cooldown.is_some() || aborts.is_some()).then(|| view! {
+                <span class="text-xs text-state-warn">
+                    {cooldown.map(|c| format!("{} {c}  ", tr.jsched_cooldown_until))}
+                    {aborts.map(|a| format!("{} {a}/{}", tr.jsched_aborts, max_aborts.get()))}
+                </span>
+            })}
+        }
+    });
+
+    let (id_reset, id_skip, id_toggle) = (id.clone(), id.clone(), id.clone());
+    let on_toggle = move |ev: web_sys::Event| {
+        let on = event_target_checked(&ev);
+        let id = id_toggle.clone();
+        edit_plan(ctl, move |p| p.jobs.iter_mut().filter(|j| j.id == id).for_each(|j| j.enabled = on));
+    };
+    let move_by = move |delta: isize| {
+        edit_plan(ctl, move |p| {
+            let j = i as isize + delta;
+            if i < p.jobs.len() && (0..p.jobs.len() as isize).contains(&j) {
+                p.jobs.swap(i, j as usize);
+            }
+        });
+    };
+
+    view! {
+        <div class=move || if active.with(Option::is_some) {
+                 "rounded-lg border border-accent-cyan-dim bg-bg-elev-2 p-3 flex flex-col gap-1.5"
+             } else if disabled {
+                 "rounded-lg border border-border-base bg-bg-elev-2 p-3 flex flex-col gap-1.5 opacity-60"
+             } else {
+                 "rounded-lg border border-border-base bg-bg-elev-2 p-3 flex flex-col gap-1.5"
+             }>
+            <div class="flex items-center gap-2 min-w-0">
+                <input type="checkbox" class=CHECK title=tr.jsched_enabled
+                       prop:checked=job.enabled on:change=on_toggle />
+                <span class="shrink-0 font-mono text-xs text-text-faint">{format!("#{}", i + 1)}</span>
+                <span class="flex-1 min-w-0 truncate font-semibold text-text-blue-bright">
+                    {if job.name.is_empty() { job.id.clone() } else { job.name.clone() }}
+                </span>
+                <span class=move || format!("shrink-0 text-sm {}", job_status_label(tr, &status()).1)>
+                    {move || job_status_label(tr, &status()).0}
+                </span>
+            </div>
+            <div class="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-xs text-text-muted">
+                <span>{where_}</span>
+                <span>{job.rig.clone()}</span>
+            </div>
+            {bar}
+            <div class="flex flex-wrap gap-1">{rows}</div>
+            {active_line}
+            {notes}
+            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button class="btn-icon text-text-muted" title=tr.sched_q_move_up disabled={i == 0}
+                        on:click=move |_| move_by(-1)>"\u{2191}"</button>
+                <button class="btn-icon text-text-muted" title=tr.sched_q_move_down disabled={i + 1 >= n}
+                        on:click=move |_| move_by(1)>"\u{2193}"</button>
+                <span class="flex-1"></span>
+                <button class="btn btn-ghost btn--sm" title=tr.jsched_reset_hint
+                        on:click=move |_| ctl.control("reset_job", Some(&id_reset))>{tr.jsched_reset_job}</button>
+                <button class="btn btn-ghost btn--sm" title=tr.jsched_skip_hint
+                        on:click=move |_| ctl.control("skip_job", Some(&id_skip))>{tr.jsched_skip_job}</button>
+            </div>
+        </div>
+    }
+}

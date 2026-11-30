@@ -482,6 +482,29 @@ pub fn derive_guider(store: &DeviceStore) -> GuiderSignals {
     }
 }
 
+/// junos-server's scheduler, for the Scheduler tab's Junos mode: the store's
+/// own signals, raw payloads read by key (like `GuiderSignals`, so a log line
+/// does not rebuild the job cards).
+#[derive(Clone, Copy)]
+pub struct JunosSchedSignals {
+    /// The plan object (`junos_sched_plan.plan`), `Null` until it comes.
+    pub plan: RwSignal<serde_json::Value>,
+    pub state: RwSignal<serde_json::Value>,
+    /// The log lines, oldest first as the relay keeps them.
+    pub log: RwSignal<serde_json::Value>,
+    /// The latest `junos_sched_reply`s by `req` (`ws_helpers::sched_reply`).
+    pub replies: RwSignal<Vec<(String, serde_json::Value)>>,
+}
+
+pub fn derive_junos_sched(store: &DeviceStore) -> JunosSchedSignals {
+    JunosSchedSignals {
+        plan: store.sched_plan,
+        state: store.sched_state,
+        log: store.sched_log,
+        replies: store.sched_replies,
+    }
+}
+
 /// The two "a device is busy" guards behind `ServiceBusyCtx` (`main.rs`), read
 /// by the sky right-click menu to disable Goto and Goto & Align. Each yields
 /// the name of the device holding the operation, or `None` when it is free —

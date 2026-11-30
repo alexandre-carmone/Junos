@@ -1,5 +1,10 @@
 //! Ekos Scheduler tab.
 //!
+//! Two modes, picked by the pills in the header (localStorage
+//! `junos_sched_mode`): **KStars** drives Ekos' own Scheduler, below;
+//! **Junos** junos-server's scheduler (`junos/`). Neither starts while the
+//! other runs.
+//!
 //! Layout (phone-first, like Focus / Mosaic): a header (status · save ·
 //! settings) and two sub-tabs. **Jobs**: the job cards and the live log — one
 //! scrolling column on phones, jobs | log from `md` — and a pinned footer with
@@ -25,6 +30,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 
 pub(crate) mod altitude;
+mod junos;
 mod labels;
 mod mapping;
 mod queue_api;
@@ -40,13 +46,15 @@ mod view_queue_editor;
 mod view_save;
 mod view_settings;
 
-use crate::compat::{CameraSnapshot, FilterWheelSnapshot, SchedulerSnapshot, SiteSnapshot};
+use crate::compat::{CameraSnapshot, FilterWheelSnapshot, JunosSchedSignals, SchedulerSnapshot, SiteSnapshot};
 use crate::components::form::{sheet, CHIP, FOOTER};
+use crate::components::sky::persisted;
 use crate::components::tab_wheel_icons::tab_icon;
 use crate::i18n::{Lang, t};
 use crate::ws::{DeviceInfo, FileReply, IndiProperty, SendCmd};
 use crate::ws_helpers::send_cmd;
 use crate::{SchedulerPrefillCtx, Tab};
+use junos::JunosScheduler;
 use labels::scheduler_status_label;
 // Files › Planning shows task queues with the editor's labels.
 pub(crate) use labels::{param_label, step_label};
@@ -70,6 +78,25 @@ fn is_transitional(status: i64) -> bool {
     matches!(status, 1 | 4 | 6)
 }
 
+/// KStars | Junos, the header's mode pills.
+fn mode_pills(mode: RwSignal<String>, lang: RwSignal<Lang>) -> impl IntoView {
+    let tr = move || t(lang.get());
+    let pill = move |value: &'static str, label: fn(&'static crate::i18n::Translations) -> &'static str| view! {
+        <button type="button" role="tab"
+                class=move || if mode.with(|m| m == value) { format!("{CHIP} btn--active") } else { CHIP.to_string() }
+                aria-selected=move || mode.with(|m| m == value).to_string()
+                on:click=move |_| mode.set(value.to_string())>
+            {move || label(tr())}
+        </button>
+    };
+    view! {
+        <div role="tablist" class="shrink-0 flex gap-1">
+            {pill("kstars", |tr| tr.jsched_mode_kstars)}
+            {pill("junos", |tr| tr.jsched_mode_junos)}
+        </div>
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SubTab {
     Jobs,
@@ -85,6 +112,8 @@ pub fn SchedulerTab(
     /// Ekos' Capture settings — the add-job sequence starts from their limits.
     #[prop(into)] capture_settings: Signal<serde_json::Value>,
     #[prop(into)] online: Signal<bool>,
+    /// junos-server's scheduler, the Junos mode.
+    junos: JunosSchedSignals,
     file_reply: RwSignal<Option<FileReply>>,
     /// Global KStars `Options::` (`option_get`): Greedy and Remember progress.
     options: RwSignal<serde_json::Value>,
@@ -95,6 +124,12 @@ pub fn SchedulerTab(
 ) -> impl IntoView {
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
     let tr = move || t(lang.get());
+    let mode = persisted::<String>("junos_sched_mode", "kstars".into());
+    let junos_mode = move || mode.with(|m| m == "junos");
+    // A junos run holds the rig: KStars' scheduler may stop, not start.
+    let junos_active = Memo::new(move |_| junos.state.with(|s| {
+        !matches!(s["run"].as_str().unwrap_or_default(), "" | "idle" | "stopped")
+    }));
 
     // Split the snapshot so a log line doesn't rebuild the job cards.
     let status = Memo::new(move |_| scheduler.with(|s| s.status));
@@ -189,14 +224,21 @@ pub fn SchedulerTab(
     let can_save = move || online.get() && jobs.with(|j| !j.is_empty());
     let send_settings = Arc::clone(&send);
     let send_procedures = Arc::clone(&send);
+    let send_junos = Arc::clone(&send);
 
     view! {
-        <div class="absolute inset-0 bg-bg text-text flex flex-col overflow-hidden">
+        <Show when=junos_mode>
+            <JunosScheduler junos=junos kstars_status=status site=site mode=mode
+                            send=Arc::clone(&send_junos) lang=lang />
+        </Show>
+        // Kept mounted under the Junos mode: its forms live in local signals.
+        <div class="absolute inset-0 bg-bg text-text flex flex-col overflow-hidden" class:hidden=junos_mode>
             // Header
             <div class="shrink-0 flex items-center gap-2 min-h-[48px] px-3 md:pl-4 md:pr-6 pb-1.5 \
                         pt-[max(0.375rem,env(safe-area-inset-top))] border-b border-border-base bg-bg-elev-1">
                 <span class="inline-block w-5 h-5 shrink-0 text-accent-cyan" inner_html=tab_icon(Tab::Scheduler)></span>
-                <span class="min-w-0 truncate font-semibold text-text-blue-bright">{move || tr().tab_scheduler}</span>
+                <span class="max-md:hidden min-w-0 truncate font-semibold text-text-blue-bright">{move || tr().tab_scheduler}</span>
+                {mode_pills(mode, lang)}
                 <span class=move || format!("{} ml-auto shrink-0", scheduler_status_label(tr(), status.get()).1)>
                     {move || scheduler_status_label(tr(), status.get()).0}
                 </span>
@@ -246,7 +288,8 @@ pub fn SchedulerTab(
                     } else {
                         "btn btn-primary h-11 px-5 font-semibold max-md:flex-1"
                     }
-                    disabled=move || is_transitional(status.get())
+                    disabled=move || is_transitional(status.get()) || (status.get() != RUNNING && junos_active.get())
+                    title=move || if status.get() != RUNNING && junos_active.get() { tr().jsched_junos_busy } else { "" }
                     on:click=on_toggle.clone()>
                     {move || match status.get() {
                         RUNNING => tr().sched_btn_stop,
@@ -257,6 +300,9 @@ pub fn SchedulerTab(
             </div>
             <Show when=move || status.get() == PAUSED>
                 <div class="shrink-0 px-3 pb-2 md:pl-4 md:pr-6 text-xs text-state-warn">{move || tr().sched_paused_note}</div>
+            </Show>
+            <Show when=move || status.get() != RUNNING && junos_active.get()>
+                <div class="shrink-0 px-3 pb-2 md:pl-4 md:pr-6 text-xs text-state-warn">{move || tr().jsched_junos_busy}</div>
             </Show>
             </Show>
 

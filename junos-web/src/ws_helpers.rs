@@ -71,12 +71,7 @@ pub fn guider_rpc(
     method: &str,
     params: Value,
 ) -> RwSignal<Option<GuiderReply>> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::OnceLock;
-    static PAGE: OnceLock<u32> = OnceLock::new();
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    let page = PAGE.get_or_init(|| (js_sys::Math::random() * f64::from(u32::MAX)) as u32);
-    let id = format!("{page:08x}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+    let id = page_unique_id();
 
     let reply = RwSignal::new(None);
     pending.update_value(|m| {
@@ -94,6 +89,31 @@ pub fn guider_rpc(
         }
     });
     reply
+}
+
+/// An id no other page uses: a random page tag and a counter.
+fn page_unique_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    static PAGE: OnceLock<u32> = OnceLock::new();
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let page = PAGE.get_or_init(|| (js_sys::Math::random() * f64::from(u32::MAX)) as u32);
+    format!("{page:08x}-{}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Send a request to junos-server's scheduler (`junos_sched_plan_save`,
+/// `junos_sched_control`, `junos_sched_library`) with a fresh `req`, which
+/// it returns: the `junos_sched_reply` echoes it ([`sched_reply`]).
+pub fn sched_cmd(send: &SendCmd, ty: &str, mut payload: Value) -> String {
+    let req = page_unique_id();
+    payload["req"] = Value::String(req.clone());
+    send_cmd(send, ty, payload);
+    req
+}
+
+/// The `junos_sched_reply` to `req`, once it has come (`DeviceStore::sched_replies`).
+pub fn sched_reply(replies: RwSignal<Vec<(String, Value)>>, req: &str) -> Option<Value> {
+    replies.with(|v| v.iter().rev().find(|(r, _)| r == req).map(|(_, p)| p.clone()))
 }
 
 /// `option_set {options:[{name, value}]}` — message.cpp:1654. No reply.
