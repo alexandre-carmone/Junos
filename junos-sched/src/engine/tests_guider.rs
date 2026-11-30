@@ -322,6 +322,21 @@ fn a_browser_stopping_or_pausing_junos_guider_pauses_the_run() {
 }
 
 #[test]
+fn a_job_without_a_track_step_stops_the_guiding_left_on() {
+    let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 1, 1);
+    let mut darks = p.jobs[0].clone();
+    darks.id = "darks".into();
+    darks.target = None;
+    darks.steps = vec![Step::new(StepKind::Capture)];
+    darks.frames = vec![Frame { kind: FrameKind::Dark, exposure: 10.0, count: 1, ..Frame::default() }];
+    p.jobs.push(darks);
+    let mut h = guided(p);
+    assert_eq!(h.shoot(), 1);
+    assert_eq!(h.state()["active"]["job"], "darks");
+    assert!(h.calls().iter().any(|c| c.1 == "stop_capture"));
+}
+
+#[test]
 fn three_failed_dithers_in_a_row_guide_again() {
     let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 6, 1));
     h.shoot();

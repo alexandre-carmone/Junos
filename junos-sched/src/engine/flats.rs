@@ -201,6 +201,7 @@ impl Engine {
             self.log(LogLevel::Info, id.as_deref(), None, "dawn", "dawn: stopped for the sky flats");
             self.deactivate(JobStatus::Idle, true);
             self.stop_capture();
+            self.stop_guider();
         }
         any
     }

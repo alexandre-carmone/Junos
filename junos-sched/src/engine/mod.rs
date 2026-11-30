@@ -815,6 +815,13 @@ impl Engine {
         }
         self.dirty = true;
         self.log(LogLevel::Info, Some(id), None, "job_start", "job started");
+        // Guiding left on by the last job: a job without a Track step (whose
+        // goto stops it) would leave it guiding through its own pointing (a
+        // wall or sky flat's slew) or unwatched (darks, the filler).
+        let tracks = filler::job_in(&self.fill, &self.plan, id).is_some_and(|j| j.steps.iter().any(|s| s.kind == StepKind::Track));
+        if !tracks {
+            self.stop_guider();
+        }
         // Whether the cap is closed, for the sky steps to open it.
         let cap = filler::job_in(&self.fill, &self.plan, id)
             .and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig))
