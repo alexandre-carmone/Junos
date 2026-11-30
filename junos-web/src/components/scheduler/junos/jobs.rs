@@ -89,29 +89,49 @@ pub fn JunosJobs(
                         .collect::<Vec<_>>()
                         .into_any()
                 }}
-                {move || filler_card(state, now, tr())}
+                {move || filler_card(state, now, ctl, tr())}
             </div>
         </div>
     }
 }
 
-/// The dark filler while it runs: no plan job, so a card of its own with
-/// what it is doing (its one Capture step and the batch).
-fn filler_card(state: RwSignal<Value>, now: RwSignal<f64>, tr: &'static Translations) -> Option<impl IntoView> {
-    let (a, b) = state.with(|s| {
-        (s["active"]["job"].as_str() == Some(junos_sched::engine::FILLER)).then(|| (s["active"].clone(), s["batch"].clone()))
-    })?;
+/// The dark filler while it runs, or while it is off tonight: no plan job,
+/// so a card of its own with what it is doing (its one Capture step and the
+/// batch) and Skip (off for tonight) or Put back.
+fn filler_card(state: RwSignal<Value>, now: RwSignal<f64>, ctl: Ctl, tr: &'static Translations) -> Option<impl IntoView> {
+    use junos_sched::engine::FILLER;
+    let (active, off) = state.with(|s| {
+        let active = (s["active"]["job"].as_str() == Some(FILLER)).then(|| (s["active"].clone(), s["batch"].clone()));
+        (active, s["filler_off"].as_bool() == Some(true))
+    });
+    if active.is_none() && !off {
+        return None;
+    }
+    let status = job_status_label(tr, if active.is_some() { "running" } else { "skipped" });
     let steps = [Step::new(StepKind::Capture)];
+    let body = active.map(|(a, b)| view! {
+        <span class="text-xs text-text-muted">{tr.jsched_reason_filler}</span>
+        {active_view(tr, &a, &b, now.get(), &steps)}
+    });
+    let button = if off {
+        view! {
+            <button class="btn btn-ghost btn--sm"
+                    on:click=move |_| ctl.control("unskip", Some(FILLER))>{tr.jsched_unskip_job}</button>
+        }.into_any()
+    } else {
+        view! {
+            <button class="btn btn-ghost btn--sm" title=tr.jsched_skip_hint
+                    on:click=move |_| ctl.control("skip_job", Some(FILLER))>{tr.jsched_skip_job}</button>
+        }.into_any()
+    };
     Some(view! {
         <div class="rounded-lg border border-accent-cyan-dim bg-bg-elev-2 p-3 flex flex-col gap-1.5">
             <div class="flex items-center gap-2 min-w-0">
                 <span class="flex-1 min-w-0 truncate font-semibold text-text-blue-bright">{tr.jsched_filler_job}</span>
-                <span class=format!("shrink-0 text-sm {}", job_status_label(tr, "running").1)>
-                    {job_status_label(tr, "running").0}
-                </span>
+                <span class=format!("shrink-0 text-sm {}", status.1)>{status.0}</span>
             </div>
-            <span class="text-xs text-text-muted">{tr.jsched_reason_filler}</span>
-            {active_view(tr, &a, &b, now.get(), &steps)}
+            {body}
+            <div class="flex justify-end">{button}</div>
         </div>
     })
 }
