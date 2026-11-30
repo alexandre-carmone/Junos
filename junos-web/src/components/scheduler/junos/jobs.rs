@@ -171,7 +171,8 @@ fn job_card(
                 .map(|s| kind_label(tr, super::labels::kind_tag(&s.kind)).to_string()))
             .unwrap_or(tag);
         let attempt = match (a["attempt"].as_u64(), a["of"].as_u64()) {
-            (Some(n), Some(of)) if of > 1 => Some(format!("{} {n}/{of}", tr.jsched_attempt)),
+            // From the first retry on: a first attempt is the normal case.
+            (Some(n), Some(of)) if n > 1 => Some(format!("{} {n}/{of}", tr.jsched_attempt)),
             _ => None,
         };
         let recovering = a["recovering"].as_bool().unwrap_or(false)

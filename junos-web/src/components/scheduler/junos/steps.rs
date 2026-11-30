@@ -148,7 +148,7 @@ pub fn StepList(
                         on:click=move |_| if let Some(k) = kind_from_tag(&add_kind.get_untracked()) {
                             edit(Box::new(move |s| s.push(Step::new(k))));
                         }>
-                    {move || format!("+ {}", tr().sched_q_add_step)}
+                    {move || tr().sched_q_add_step}
                 </button>
             </div>
         </div>
