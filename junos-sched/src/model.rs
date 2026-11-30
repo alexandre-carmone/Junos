@@ -628,6 +628,14 @@ pub fn validate(plan: &Plan) -> Vec<Issue> {
                     push(id, Level::Error, "sky_flat_adu", format!("row {row}: a sky flat needs a target ADU"));
                 }
             }
+            // KStars slews to the wall and stops tracking (`<PreAction>`,
+            // sequencejobstate.cpp:649-664); a light row loaded after it, with
+            // no Track between, would expose at the wall.
+            let wall = matches!(&f.flat, Some(Flat { source: FlatSource::Wall { .. }, .. }));
+            if wall && job.frames[n + 1..].iter().any(|g| g.kind == FrameKind::Light) {
+                push(id, Level::Error, "wall_flat_before_light",
+                     format!("row {row}: a wall flat must come after the light rows (it points the mount at the wall)"));
+            }
         }
         if let Some(guide) = kinds.iter().position(|k| **k == StepKind::Guide) {
             for (k, name) in [(StepKind::Track, "Track"), (StepKind::Align, "Align"), (StepKind::Focus, "Focus")] {
@@ -789,7 +797,7 @@ mod tests {
         use Level::*;
         // (what changes, the issues it gives)
         type Edit = fn(&mut Plan);
-        let cases: [(&str, Edit, Vec<(Level, &str)>); 16] = [
+        let cases: [(&str, Edit, Vec<(Level, &str)>); 17] = [
             ("valid", |_| {}, vec![]),
             ("bad id", |p| p.jobs[0].id = "m 31".into(), vec![(Error, "job_id")]),
             ("long id", |p| p.jobs[0].id = "a".repeat(65), vec![(Error, "job_id")]),
@@ -809,6 +817,10 @@ mod tests {
                 p.jobs[0].frames.push(Frame { kind: FrameKind::Flat, flat: Some(Flat { source: sky, ..Flat::default() }),
                                               ..Frame::default() });
             }, vec![(Error, "sky_flat_alone"), (Error, "sky_flat_adu")]),
+            ("wall flat before a light row", |p| {
+                let wall = Flat { source: FlatSource::Wall { az: 90.0, alt: 20.0 }, ..Flat::default() };
+                p.jobs[0].frames.insert(0, Frame { kind: FrameKind::Flat, flat: Some(wall), ..Frame::default() });
+            }, vec![(Error, "wall_flat_before_light")]),
             ("align and focus after guide", |p| {
                 p.jobs[0].steps.push(Step::new(StepKind::Align));
                 p.jobs[0].steps.push(Step::new(StepKind::Focus));

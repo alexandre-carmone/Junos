@@ -11,7 +11,9 @@
 //! nothing for `Engine::on_dialog`. A sky flat (`<SkyFlat>true`) opens the
 //! cap and turns the light off instead (`checkDustCapReady(FRAME_LIGHT)`).
 //! The mount is left untracked: the next Track's `mount_goto_rade` slews
-//! with `ON_COORD_SET` TRACK (indimount.cpp:970), which tracks again.
+//! with `ON_COORD_SET` TRACK (indimount.cpp:970), which tracks again. A light
+//! row loads with no Track before it, so `validate` refuses a wall flat row
+//! followed by a light one in its job (`wall_flat_before_light`).
 //!
 //! A sky flat job is its one row (`validate`: alone in its job), one filter:
 //! several filters are several jobs. It runs while the sun stands between
