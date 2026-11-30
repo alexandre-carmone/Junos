@@ -9,7 +9,7 @@ use leptos::either::Either;
 use leptos::prelude::*;
 
 use junos_sched::model::{
-    default_steps, is_safe_slug, validate, Frame, Job, Level, Plan, Step, Target,
+    default_steps, is_safe_slug, validate, Frame, Job, JobKind, Level, Plan, Step, Target,
 };
 
 use crate::compat::{CameraSnapshot, FilterWheelSnapshot, SiteSnapshot};
@@ -426,13 +426,22 @@ pub fn JobEditorSheet(
                 <div class="min-w-0 flex flex-col gap-3">
                     <StepList steps=d.steps edited=d.steps_edited policy_open=policy_open
                               on_defaults=on_defaults lang=lang />
-                    <div class=CARD>
-                        <span class=CARD_TITLE>{move || tr().sched_seq_label}</span>
-                        <SequenceEditor frames=d.frames fits_dir=d.fits_dir limits=d.limits end=d.end
-                                        capture_settings=capture_settings camera=camera filter_wheel=filter_wheel
-                                        no_end=true />
-                    </div>
-                    <RowOptions frames=d.frames lang=lang />
+                    // A Library job's rows are made when it starts, from what
+                    // the library lacks: nothing to edit here.
+                    <Show when=move || d.job.with(|j| j.kind != JobKind::Library) fallback=move || view! {
+                        <div class=CARD>
+                            <span class=CARD_TITLE>{move || tr().sched_seq_label}</span>
+                            <span class="text-sm text-text-faint">{move || tr().jsched_library_rows_hint}</span>
+                        </div>
+                    }>
+                        <div class=CARD>
+                            <span class=CARD_TITLE>{move || tr().sched_seq_label}</span>
+                            <SequenceEditor frames=d.frames fits_dir=d.fits_dir limits=d.limits end=d.end
+                                            capture_settings=capture_settings camera=camera filter_wheel=filter_wheel
+                                            no_end=true />
+                        </div>
+                        <RowOptions frames=d.frames lang=lang />
+                    </Show>
                 </div>
             </div>
         </div>

@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
-use junos_sched::model::{Job, Plan, Step, StepKind};
+use junos_sched::model::{Job, JobKind, Plan, Step, StepKind};
 
 use crate::compat::SiteSnapshot;
 use crate::components::form::{CARD, CARD_TITLE, CHECK};
@@ -15,6 +15,7 @@ use crate::i18n::{t, Lang, Translations};
 
 use super::super::altitude::{altitude_chart, Night, Track};
 use super::labels::{countdown, detail_text, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms, why_not_text};
+use super::library::{key_label, key_of};
 use super::Ctl;
 
 /// A job's run status, as `junos_sched_state.jobs[]` reports it.
@@ -84,7 +85,7 @@ pub fn JunosJobs(
                     }
                     let n = list.len();
                     list.into_iter().enumerate()
-                        .map(|(i, job)| job_card(i, n, job, state, now, max_aborts, ctl, on_edit, tr))
+                        .map(|(i, job)| job_card(i, n, job, plan, state, now, max_aborts, ctl, on_edit, tr))
                         .collect::<Vec<_>>()
                         .into_any()
                 }}
@@ -120,6 +121,7 @@ fn job_card(
     i: usize,
     n: usize,
     job: Job,
+    plan: Memo<Plan>,
     state: RwSignal<Value>,
     now: RwSignal<f64>,
     max_aborts: Memo<u32>,
@@ -178,14 +180,37 @@ fn job_card(
             }
         }
     };
+    let library_job = job.kind == JobKind::Library;
+    let rig = job.rig.clone();
     let rows = move || {
         let (done, total) = progress();
-        frames.iter().enumerate().map(|(r, f)| {
-            let filter = f.filter.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
+        // A running Library job shoots its own rows, the sets its camera
+        // lacked when it started — the library's `missing` of that camera,
+        // in the same order — not the plan's.
+        let live = (library_job && is_active()).then(|| {
+            let camera = plan.with(|p| p.rigs.iter().find(|r| r.profile == rig).map(|r| r.camera.clone()))
+                .unwrap_or_default();
+            let named: Vec<String> = ctl.junos.library.with(|l| {
+                l["missing"].as_array().into_iter().flatten()
+                    .filter_map(key_of)
+                    .filter(|k| k.camera == camera)
+                    .map(|k| key_label(&k))
+                    .collect()
+            });
+            if named.len() == total.len() { named } else { (1..=total.len()).map(|r| format!("#{r}")).collect() }
+        });
+        let labels: Vec<(String, u64)> = match live {
+            Some(named) => named.into_iter().map(|n| (n, 0)).collect(),
+            None => frames.iter().map(|f| {
+                let filter = f.filter.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
+                (format!("{}{filter} {}s", frame_kind_label(f.kind), f.exposure), u64::from(f.count))
+            }).collect(),
+        };
+        labels.into_iter().enumerate().map(|(r, (label, count))| {
             let d = done.get(r).copied().unwrap_or(0);
-            let t = total.get(r).copied().unwrap_or(u64::from(f.count));
+            let t = total.get(r).copied().unwrap_or(count);
             let cls = if d >= t && t > 0 { "chip h-6 px-2 text-xs font-mono text-text-blue" } else { "chip h-6 px-2 text-xs font-mono" };
-            view! { <span class=cls>{format!("{}{filter} {}s {d}/{t}", frame_kind_label(f.kind), f.exposure)}</span> }
+            view! { <span class=cls>{format!("{label} {d}/{t}")}</span> }
         }).collect::<Vec<_>>()
     };
 

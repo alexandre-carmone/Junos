@@ -24,7 +24,7 @@ use super::rows::fmt_num;
 use super::{Ctl, Pending};
 
 /// "Dark 300 s · G 120 · O 30 · −10 °C · 2×2", the camera apart.
-fn key_label(k: &CalKey) -> String {
+pub(super) fn key_label(k: &CalKey) -> String {
     let mut parts = vec![match (k.kind, k.exposure) {
         (CalKind::Dark, Some(e)) => format!("Dark {} s", fmt_num(e)),
         (CalKind::Dark, None) => "Dark".into(),
@@ -40,7 +40,7 @@ fn key_label(k: &CalKey) -> String {
     parts.join(" \u{00b7} ")
 }
 
-fn key_of(v: &Value) -> Option<CalKey> {
+pub(super) fn key_of(v: &Value) -> Option<CalKey> {
     serde_json::from_value(v["key"].clone()).ok()
 }
 
