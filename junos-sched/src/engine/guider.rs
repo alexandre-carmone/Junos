@@ -20,9 +20,12 @@
 //! Each `stop_capture` the engine sends makes the `GuidingStopped` it
 //! brings its own for 15 s (`expect["guider"]`).
 //!
-//! A junos rig's job refuses to start while Ekos' Guide module is connected
-//! (its status neither empty nor `Disconnected`): Ekos would drive the same
-//! daemon (CLAUDE.md pitfall 22) and fight the scheduler's calls.
+//! A junos rig's job refuses to start while Ekos' Guide module is busy
+//! (`ekos_guide_active`): Ekos may be driving the same daemon (CLAUDE.md
+//! pitfall 22) and would fight the scheduler's calls. Its link to the
+//! daemon can't be seen: KStars never sends `Connected` / `Disconnected`
+//! over Ekos Live (`Guide::setStatus` skips them, guide.cpp:2179), and an
+//! idle Guide module exists for any camera or mount.
 //!
 //! Also here: the Capture step's part with junos-guider (`JunosCap`), and
 //! the job left waiting while the daemon is away (`Engine::guider_hold`).
@@ -63,9 +66,13 @@ pub fn guider_busy(w: &World) -> bool {
     w.guider && !matches!(w.guider_app.as_str(), "" | "Stopped")
 }
 
-/// Ekos' Guide module is connected to a guider.
-pub fn ekos_guide_connected(w: &World) -> bool {
-    !matches!(w.guide.as_str(), "" | "Disconnected")
+/// Ekos' Guide module is driving a guider: one of `guideStates`' active
+/// states (ekos.h). Idle, Aborted, the connection states and the error /
+/// success notes are not.
+pub fn ekos_guide_active(w: &World) -> bool {
+    matches!(w.guide.as_str(),
+        "Capturing" | "Looping" | "Subtracting" | "Subframing" | "Selecting star" | "Calibrating" | "Calibrated"
+        | "Guiding" | "Suspended" | "Reacquiring" | "Dithering" | "Manual Dithering" | "Settling")
 }
 
 /// The job is guided by junos-guider: its rig is a junos one and it has a
@@ -526,15 +533,15 @@ impl Engine {
         self.expect.insert("guider", clock + EXPECT_STOP_MS);
     }
 
-    /// Ekos' Guide module is connected while job `id` would guide with
+    /// Ekos' Guide module is busy while job `id` would guide with
     /// junos-guider: the job goes to Error (both would drive the daemon).
     pub(super) fn ekos_guides_too(&mut self, id: &str) -> bool {
         let Some(job) = self.plan.jobs.iter().find(|j| j.id == id) else { return false };
         let rig = self.plan.rigs.iter().find(|r| r.profile == job.rig);
-        if !junos_guided(job, rig) || !ekos_guide_connected(&self.world) {
+        if !junos_guided(job, rig) || !ekos_guide_active(&self.world) {
             return false;
         }
-        let text = format!("Ekos' Guide module is connected ({}): disconnect it to guide with junos-guider", self.world.guide);
+        let text = format!("Ekos' Guide module is busy ({}): stop it to guide with junos-guider", self.world.guide);
         self.log(LogLevel::Error, Some(id), None, "ekos_guiding", text.clone());
         let p = self.st.jobs.entry(id.to_string()).or_default();
         p.status = JobStatus::Error;

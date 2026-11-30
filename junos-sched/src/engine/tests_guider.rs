@@ -190,24 +190,27 @@ fn a_guide_that_never_settles_times_out() {
 }
 
 #[test]
-fn a_connected_ekos_guide_refuses_the_job() {
+fn a_busy_ekos_guide_refuses_the_job() {
     let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
     h.online();
     h.gstate("Stopped");
-    h.ks("new_guide_state", json!({"status": "Connected"}));
+    h.ks("new_guide_state", json!({"status": "Guiding"}));
     h.start_run();
     assert!(h.calls().is_empty());
     assert_eq!(job(&h)["status"], "error");
     assert_eq!(job(&h)["last_error"]["code"], "ekos_guiding");
     assert!(h.e.persisted().alerts.iter().any(|a| a.text.contains("Ekos' Guide module")));
 
-    // Disconnected is fine.
-    let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
-    h.online();
-    h.gstate("Stopped");
-    h.ks("new_guide_state", json!({"status": "Disconnected"}));
-    h.start_run();
-    h.call("guide");
+    // What KStars sends of an idle Guide module (get_states gives Idle; it
+    // never sends Connected / Disconnected) is fine.
+    for status in ["Idle", "Aborted", "Calibration error", "Dithering successful"] {
+        let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+        h.online();
+        h.gstate("Stopped");
+        h.ks("new_guide_state", json!({"status": status}));
+        h.start_run();
+        h.call("guide");
+    }
 }
 
 #[test]
