@@ -208,6 +208,21 @@ pub fn FocusTab(
     let abins_status = Memo::new(move |_| focus.with(|f| f.abins_status.clone()));
     let abins_result = Memo::new(move |_| focus.with(|f| f.abins_result.clone()));
     let abins_settings = Memo::new(move |_| focus.with(|f| f.abins_settings.clone()));
+    // When an inspector run ends, the Mosaic mask goes back to Ring, so an
+    // autofocus Ekos starts itself (Scheduler, Capture refocus) doesn't run
+    // on it. Only on a running → stopped edge seen here: a replayed idle
+    // status changes nothing.
+    let was_running = StoredValue::new(false);
+    let send_end = send.clone();
+    Effect::new(move |_| {
+        let running = abins_status.with(|s| s.as_ref().is_some_and(|s| s.running));
+        if was_running.get_value() && !running
+            && settings.with_untracked(current_mask) == Some(FocusMask::Mosaic)
+        {
+            send_focus_mask(&send_end, FocusMask::Ring);
+        }
+        was_running.set_value(running);
+    });
     // Each result goes into the run history (its train's list comes back);
     // a replayed or unchanged one writes nothing.
     let abins_hist = RwSignal::new(Vec::new());
@@ -260,8 +275,16 @@ pub fn FocusTab(
         }
     };
     let (start, stop) = (cmd("focus_start"), cmd("focus_stop"));
+    // Autofocus runs on the Ring mask: in Full field mode, any other mask is
+    // switched first. A subframe autofocus uses no mask and is left alone.
+    let send_af = send.clone();
     let on_autofocus = move |ev: MouseEvent| {
-        if is_idle(&status.get_untracked()) { start(ev) } else { stop(ev) }
+        if !is_idle(&status.get_untracked()) { return stop(ev); }
+        let (full_field, mask) = settings.with_untracked(|s| (s["focusUseFullField"].as_bool() == Some(true), current_mask(s)));
+        if full_field && mask.is_some_and(|m| m != FocusMask::Ring) {
+            send_focus_mask(&send_af, FocusMask::Ring);
+        }
+        start(ev)
     };
 
     // ── Preview click → focus_set_crosshair ───────────────────────────────

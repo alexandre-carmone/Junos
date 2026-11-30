@@ -1527,6 +1527,7 @@
   "abins_advice_none": "Backfocus within tolerance",
   "abins_backfocus": "Backfocus",
   "abins_cannot_start": "Cannot start:",
+  "abins_switch_mosaic": "Start switches the focus mask to Mosaic",
   "abins_cfz": "CFZ",
   "abins_col_dticks": "Δ steps",
   "abins_col_fit": "Fit",

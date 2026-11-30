@@ -403,7 +403,7 @@ translations! {
     bfo_save_row, bfo_phase_idle, bfo_phase_running, bfo_phase_stopped,
     bfo_phase_done, bfo_ref_hint, bfo_rerun_desktop, bfo_af_failed_desktop,
     bfo_multi_wheel, bfo_no_wheel, bfo_saved, bfo_focus_locked,
-    abins_advice_away, abins_advice_nearer, abins_advice_none, abins_backfocus, abins_cannot_start, abins_cfz,
+    abins_advice_away, abins_advice_nearer, abins_advice_none, abins_backfocus, abins_cannot_start, abins_switch_mosaic, abins_cfz,
     abins_col_dticks, abins_col_fit, abins_col_solution, abins_col_stars, abins_col_tile, abins_curve_fit,
     abins_datapoints, abins_details, abins_eta_locked, abins_geometry, abins_max_adj, abins_mode,
     abins_mode_push, abins_mode_relative, abins_no_plate, abins_no_result, abins_not_ok, abins_opt_centres,

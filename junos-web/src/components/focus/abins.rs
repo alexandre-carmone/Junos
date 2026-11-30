@@ -35,6 +35,10 @@ use crate::ws_helpers::send_cmd;
 
 use super::abins_history::{self, HistRun};
 use super::{abins_curves, abins_plate, abins_sensor, abins_steps, tilt_calc};
+use super::{send_focus_mask, FocusMask};
+
+/// The blocker Start clears itself (focus.cpp `abInsBlockers`).
+const MASK_NOT_MOSAIC: &str = "maskNotMosaic";
 
 type Label = fn(&'static Translations) -> &'static str;
 
@@ -197,15 +201,27 @@ pub fn abins_card(
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
     let tr = move || t(lang.get());
     let running = move || status.with(|s| s.as_ref().is_some_and(|s| s.running));
-    let can_start = move || status.with(|s| s.as_ref().is_some_and(|s| s.can_start));
+    // A wrong mask is not a blocker here: Start switches it to Mosaic first.
+    let needs_mosaic = move || status.with(|s| s.as_ref().is_some_and(|s| s.reasons.iter().any(|r| r == MASK_NOT_MOSAIC)));
+    let can_start = move || status.with(|s| s.as_ref().is_some_and(|s| {
+        s.can_start || (!s.reasons.is_empty() && s.reasons.iter().all(|r| r == MASK_NOT_MOSAIC))
+    }));
     let blockers = move || status.with(|s| {
         let tr = tr();
-        let r: Vec<&str> = s.as_ref().map(|s| s.reasons.iter().map(|c| reason_text(c, tr)).collect()).unwrap_or_default();
+        let r: Vec<&str> = s.as_ref()
+            .map(|s| s.reasons.iter().filter(|c| *c != MASK_NOT_MOSAIC).map(|c| reason_text(c, tr)).collect())
+            .unwrap_or_default();
         if r.is_empty() { String::new() } else { format!("{} {}", tr.abins_cannot_start, r.join(", ")) }
     });
     let on_click = move |_| {
-        let ty = if running() { "focus_stop" } else { "focus_abins_start" };
-        send_cmd(&send, ty, json!({}));
+        if running() {
+            send_cmd(&send, "focus_stop", json!({}));
+            return;
+        }
+        if needs_mosaic() {
+            send_focus_mask(&send, FocusMask::Mosaic);
+        }
+        send_cmd(&send, "focus_abins_start", json!({}));
     };
     let summary = move || result.with(|r| {
         let tr = tr();
@@ -244,6 +260,9 @@ pub fn abins_card(
             </button>
             <Show when=move || !running() && !can_start()>
                 <div class="text-xs text-text-muted leading-tight">{blockers}</div>
+            </Show>
+            <Show when=move || !running() && can_start() && needs_mosaic()>
+                <div class="text-xs text-text-muted leading-tight">{move || tr().abins_switch_mosaic}</div>
             </Show>
             {move || status.with(|s| s.as_ref().and_then(|s| s.start_error.clone())).map(|e| view! {
                 <div class="text-xs text-state-err leading-tight">{e}</div>
