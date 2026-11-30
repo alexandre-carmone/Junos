@@ -56,11 +56,13 @@ pub fn PlanSettingsSheet(ctl: Ctl, on_close: Callback<()>, lang: RwSignal<Lang>)
                         {text_row(draft, move || tr().jsched_set_library_dir, "",
                                   |s: &Settings| s.library.dir.clone(), |s, v| s.library.dir = v)}
                         {num_row(draft, move || tr().jsched_set_darks, "",
-                                 |s: &Settings| f64::from(s.library.darks), |s, v| s.library.darks = v.max(1.0) as u32)}
+                                 |s: &Settings| f64::from(s.library.darks), |s, v| s.library.darks = v.max(0.0) as u32)}
                         {num_row(draft, move || tr().jsched_set_bias, "",
-                                 |s: &Settings| f64::from(s.library.bias), |s, v| s.library.bias = v.max(1.0) as u32)}
+                                 |s: &Settings| f64::from(s.library.bias), |s, v| s.library.bias = v.max(0.0) as u32)}
                         {num_row(draft, move || tr().jsched_set_max_age, "d",
-                                 |s: &Settings| f64::from(s.library.max_age_days), |s, v| s.library.max_age_days = v.max(1.0) as u32)}
+                                 |s: &Settings| f64::from(s.library.max_age_days), |s, v| s.library.max_age_days = v.max(0.0) as u32)}
+                        // `calib`: no set of a kind at 0, no age limit at 0.
+                        <span class="text-xs text-text-faint">{move || tr().jsched_set_zero_hint}</span>
                         {num_row(draft, move || tr().jsched_set_temp_tol, "\u{00b0}C",
                                  |s: &Settings| s.library.temp_tol, |s, v| s.library.temp_tol = v.max(0.0))}
                     </div>

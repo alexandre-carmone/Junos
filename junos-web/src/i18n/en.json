@@ -2189,5 +2189,6 @@
   "jsched_unskip_hint": "Back in tonight's run, its counts kept",
   "jsched_enabled_active_hint": "Unticking it stops this job; the run goes on with the others",
   "jsched_save_busy": "Another save is in progress: try again once it is done",
-  "jsched_library_rows_hint": "A library job shoots what the library lacks when it starts: its frames come from the library, not from here."
+  "jsched_library_rows_hint": "A library job shoots what the library lacks when it starts: its frames come from the library, not from here.",
+  "jsched_set_zero_hint": "0 darks or bias: no such sets. 0 days: no age limit."
 }

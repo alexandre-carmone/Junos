@@ -2279,5 +2279,6 @@
   "jsched_unskip_hint": "Le remettre dans la nuit, ses comptes conservés",
   "jsched_enabled_active_hint": "Le décocher arrête ce travail ; la nuit continue avec les autres",
   "jsched_save_busy": "Un autre enregistrement est en cours : réessayer une fois terminé",
-  "jsched_library_rows_hint": "Un travail de bibliothèque prend ce qui manque à la bibliothèque au moment où il démarre : ses poses viennent de la bibliothèque, pas d'ici."
+  "jsched_library_rows_hint": "Un travail de bibliothèque prend ce qui manque à la bibliothèque au moment où il démarre : ses poses viennent de la bibliothèque, pas d'ici.",
+  "jsched_set_zero_hint": "0 darks ou bias : pas de telles séries. 0 jour : pas de limite d'âge."
 }
