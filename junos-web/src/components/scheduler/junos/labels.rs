@@ -172,6 +172,7 @@ pub fn run_reason(tr: &'static Translations, state: &Value) -> Option<String> {
         "all_done" => tr.jsched_reason_all_done,
         "dawn" => tr.jsched_reason_dawn,
         "night_over" => tr.jsched_reason_night_over,
+        "night_over_while_away" => tr.jsched_reason_night_over_while_away,
         "waiting" => tr.jsched_reason_waiting,
         "filler" => tr.jsched_reason_filler,
         code @ ("park_failed" | "step_failed") => {
@@ -222,8 +223,49 @@ pub fn detail_text(tr: &'static Translations, active: &Value) -> Option<String> 
     Some(label.to_string())
 }
 
-/// A validation issue (`model::validate`'s `code`) in the page's language,
-/// with the row or step its English text names.
+/// A job's `last_error` (`{code, text}`) in the page's language; the English
+/// text for a code it doesn't know.
+pub fn last_error_text(tr: &'static Translations, e: &Value) -> Option<String> {
+    let label = match e["code"].as_str().unwrap_or_default() {
+        "no_response" => tr.jsched_err_no_response,
+        "timeout" => tr.jsched_err_timeout,
+        "guide_lost" => tr.jsched_err_guide_lost,
+        "slew_rejected" => tr.jsched_err_slew_rejected,
+        "mount_error" => tr.jsched_err_mount_error,
+        "guider_connect" => tr.jsched_err_guider_connect,
+        "capture_aborted" => tr.jsched_err_capture_aborted,
+        "settle_failed" => tr.jsched_err_settle_failed,
+        "parked" => tr.jsched_err_parked,
+        "mount_parked" => tr.jsched_err_mount_parked,
+        "guider_link" => tr.jsched_err_guider_link,
+        "guide_refused" => tr.jsched_err_guide_refused,
+        "guide_aborted" => tr.jsched_err_guide_aborted,
+        "focus_failed" => tr.jsched_err_focus_failed,
+        "focus_aborted" => tr.jsched_err_focus_aborted,
+        "flip_failed" => tr.jsched_err_flip_failed,
+        "flip_stuck" => tr.jsched_err_flip_stuck,
+        "cooler_timeout" => tr.jsched_err_cooler_timeout,
+        "cap_alert" => tr.jsched_err_cap_alert,
+        "camera_stall" => tr.jsched_err_camera_stall,
+        "calibration_failed" | "calibration_error" => tr.jsched_err_calibration_failed,
+        "align_failed" => tr.jsched_err_align_failed,
+        "align_aborted" => tr.jsched_err_align_aborted,
+        "no_target" => tr.jsched_err_no_target,
+        "load_no_reply" => tr.jsched_err_load_no_reply,
+        "load_failed" => tr.jsched_err_load_failed,
+        "guider_gone" => tr.jsched_err_guider_gone,
+        "recovery_failed" => tr.jsched_err_recovery_failed,
+        "frames_left" => tr.jsched_err_frames_left,
+        "library_no_progress" => tr.jsched_err_library_no_progress,
+        "ekos_guiding" => tr.jsched_err_ekos_guiding,
+        "skipped" => tr.jsched_job_skipped,
+        _ => return reason_text(e),
+    };
+    Some(label.to_string())
+}
+
+/// A validation issue (`model::validate`'s `code`) or a request's refusal in
+/// the page's language, with the row or step its English text names.
 pub fn issue_text(tr: &'static Translations, code: &str, text: &str) -> String {
     let label = match code {
         "job_id" => tr.jsched_issue_job_id,
@@ -240,6 +282,19 @@ pub fn issue_text(tr: &'static Translations, code: &str, text: &str) -> String {
         "sky_flat_adu" => tr.jsched_issue_sky_flat_adu,
         "after_guide" => tr.jsched_issue_after_guide,
         "open_cap_no_cap" => tr.jsched_issue_open_cap_no_cap,
+        "wall_flat_before_light" => tr.jsched_issue_wall_flat_before_light,
+        // A request's refusal (`junos_sched_reply`).
+        "stale_rev" => tr.jsched_ref_stale_rev,
+        "running_job" => tr.jsched_ref_running_job,
+        "job_active" | "job_running" => tr.jsched_ref_job_active,
+        "not_running" => tr.jsched_ref_not_running,
+        "not_paused" => tr.jsched_ref_not_paused,
+        "already_running" => tr.jsched_ref_already_running,
+        "kstars_scheduler" => tr.jsched_kstars_busy,
+        "no_job" => tr.jsched_ref_no_job,
+        "bad_plan" => tr.jsched_ref_bad_plan,
+        "bad_action" => tr.jsched_ref_bad_action,
+        "not_aborted" => tr.jsched_ref_not_aborted,
         _ => return text.to_string(),
     };
     // "row 3: …" names a frame row; "Track needs a target" / "Align after

@@ -490,6 +490,18 @@ translations! {
     // Scheduler › Junos mode: job card actions
     jsched_reset_confirm, jsched_reset_active, jsched_unskip_job, jsched_unskip_hint, jsched_enabled_active_hint,
     jsched_save_busy, jsched_library_rows_hint, jsched_set_zero_hint,
+    // Scheduler › Junos mode: refusals, a job's last error
+    jsched_ref_stale_rev, jsched_ref_running_job, jsched_ref_job_active, jsched_ref_not_running, jsched_ref_not_paused,
+    jsched_ref_already_running, jsched_ref_no_job, jsched_ref_bad_plan, jsched_ref_bad_action, jsched_ref_not_aborted,
+    jsched_issue_wall_flat_before_light, jsched_reason_night_over_while_away, jsched_err_no_response, jsched_err_timeout,
+    jsched_err_guide_lost, jsched_err_slew_rejected, jsched_err_mount_error, jsched_err_guider_connect,
+    jsched_err_capture_aborted, jsched_err_settle_failed, jsched_err_parked, jsched_err_mount_parked,
+    jsched_err_guider_link, jsched_err_guide_refused, jsched_err_guide_aborted, jsched_err_focus_failed,
+    jsched_err_focus_aborted, jsched_err_flip_failed, jsched_err_flip_stuck, jsched_err_cooler_timeout,
+    jsched_err_cap_alert, jsched_err_camera_stall, jsched_err_calibration_failed, jsched_err_align_failed,
+    jsched_err_align_aborted, jsched_err_no_target, jsched_err_load_no_reply, jsched_err_load_failed,
+    jsched_err_guider_gone, jsched_err_recovery_failed, jsched_err_frames_left, jsched_err_library_no_progress,
+    jsched_err_ekos_guiding,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────

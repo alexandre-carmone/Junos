@@ -14,7 +14,7 @@ use crate::dom::event_target_checked;
 use crate::i18n::{t, Lang, Translations};
 
 use super::super::altitude::{altitude_chart, Night, Track};
-use super::labels::{countdown, detail_text, frame_kind_label, hms, job_status_label, kind_label, reason_text, to_ms, why_not_text};
+use super::labels::{countdown, detail_text, frame_kind_label, hms, job_status_label, kind_label, last_error_text, reason_text, to_ms, why_not_text};
 use super::library::{key_label, key_of};
 use super::Ctl;
 
@@ -222,12 +222,14 @@ fn job_card(
     let notes = move || st.with(|s| {
         let why = why_not_text(tr, &s["why_not"]);
         // A skip's "skipped" says no more than the status.
-        let err = Some(&s["last_error"]).filter(|_| s["skipped"].as_bool() != Some(true)).and_then(reason_text);
+        // Translated by its code, the English text as the title.
+        let err = Some(&s["last_error"]).filter(|_| s["skipped"].as_bool() != Some(true))
+            .and_then(|e| Some((last_error_text(tr, e)?, reason_text(e).unwrap_or_default())));
         let cooldown = to_ms(&s["cooldown_until"]).filter(|t| *t > now.get()).map(hms);
         let aborts = s["aborts"].as_u64().filter(|a| *a > 0);
         view! {
             {why.map(|w| view! { <span class="text-xs text-text-muted">{format!("{} {w}", tr.jsched_why_not)}</span> })}
-            {err.map(|e| view! { <span class="text-xs text-state-err">{format!("\u{26a0} {e}")}</span> })}
+            {err.map(|(e, text)| view! { <span class="text-xs text-state-err" title=text>{format!("\u{26a0} {e}")}</span> })}
             {(cooldown.is_some() || aborts.is_some()).then(|| view! {
                 <span class="text-xs text-state-warn">
                     {cooldown.map(|c| format!("{} {c}  ", tr.jsched_cooldown_until))}
