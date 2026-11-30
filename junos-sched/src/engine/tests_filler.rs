@@ -119,6 +119,26 @@ fn no_filler_without_a_cap_or_a_shutter() {
 }
 
 #[test]
+fn the_filler_can_be_skipped_and_brought_back() {
+    let mut h = run(light_plan(T0 + 2 * 60 * MIN, 15), vec![]);
+    h.run_batch();
+    // Not reset while it runs; skipped, it stops and stays off tonight.
+    assert_eq!(h.control("reset_job", Some(FILLER))["errors"][0]["code"], "job_active");
+    assert_eq!(h.control("skip_job", Some(FILLER))["ok"], true);
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    assert!(h.state()["active"].is_null());
+    h.capture("Idle");
+    h.library(vec![]);
+    h.advance(30);
+    assert!(h.state()["active"].is_null());
+    // Unskip turns it on again.
+    assert_eq!(h.control("unskip", Some(FILLER))["ok"], true);
+    assert_eq!(h.control("unskip", Some(FILLER))["errors"][0]["code"], "not_aborted");
+    h.advance(11);
+    assert_eq!(h.state()["active"]["job"], FILLER);
+}
+
+#[test]
 fn darks_after_the_bias_in_batches_of_ten_minutes() {
     let mut h = run(light_plan(T0 + 2 * 60 * MIN, 15), vec![]);
     h.run_batch();

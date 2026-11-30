@@ -589,7 +589,7 @@ impl Engine {
                     Self::refusal("not_paused", "the run is not paused")
                 }
             }
-            "reset_job" | "skip_job" => self.job_action(action, job),
+            "reset_job" | "skip_job" | "unskip" => self.job_action(action, job),
             "ack" => {
                 for a in self.st.alerts.iter_mut().filter(|a| id.is_none_or(|id| a.id == id)) {
                     a.acked = true;
@@ -652,26 +652,59 @@ impl Engine {
         }
     }
 
+    /// `reset_job` (its progress forgotten; not while it runs), `skip_job`
+    /// (Aborted for tonight) and `unskip` (an Aborted job idle again, its
+    /// counts kept). On the dark filler (`FILLER`): skip turns it off for
+    /// tonight, reset and unskip turn it on again.
     fn job_action(&mut self, action: &str, job: Option<&str>) -> Vec<Value> {
-        let Some(id) = job.filter(|id| self.plan.jobs.iter().any(|j| j.id == *id)) else {
+        let Some(id) = job.filter(|id| *id == FILLER || self.plan.jobs.iter().any(|j| j.id == *id)) else {
             return Self::refusal("no_job", "no such job");
         };
         let active = self.active.as_ref().is_some_and(|a| a.job == id);
-        if action == "reset_job" {
-            if active {
-                return Self::refusal("job_running", "the job is running");
+        match action {
+            "reset_job" => {
+                if active {
+                    return Self::refusal("job_active", "the job is running");
+                }
+                self.st.jobs.insert(id.to_string(), JobProgress::default());
+                if id == FILLER {
+                    self.filler_tonight(true);
+                }
+                self.log(LogLevel::Info, Some(id), None, "reset_job", "job reset");
             }
-            self.st.jobs.insert(id.to_string(), JobProgress::default());
-            self.log(LogLevel::Info, Some(id), None, "reset_job", "job reset");
-        } else {
-            if active {
-                self.stop_capture();
-                self.deactivate(JobStatus::Aborted, true);
+            "unskip" => {
+                let off = id == FILLER && self.filler_off();
+                let p = self.st.jobs.entry(id.to_string()).or_default();
+                if p.status != JobStatus::Aborted && !off {
+                    return Self::refusal("not_aborted", "the job is not aborted");
+                }
+                p.status = JobStatus::Idle;
+                p.aborts = 0;
+                p.cooldown_until = None;
+                p.last_error = None;
+                if id == FILLER {
+                    self.filler_tonight(true);
+                }
+                self.log(LogLevel::Info, Some(id), None, "unskip", "job back in tonight's run");
             }
-            let p = self.st.jobs.entry(id.to_string()).or_default();
-            p.status = JobStatus::Aborted;
-            p.last_error = Some(ErrInfo { class: "user".into(), code: "skipped".into(), text: "skipped".into(), t: self.now });
-            self.log(LogLevel::Info, Some(id), None, "skip_job", "job skipped for tonight");
+            _ if id == FILLER => {
+                if active {
+                    self.stop_capture();
+                    self.deactivate(JobStatus::Idle, true);
+                }
+                self.filler_tonight(false);
+                self.log(LogLevel::Info, Some(id), None, "skip_job", "dark filler off for tonight");
+            }
+            _ => {
+                if active {
+                    self.stop_capture();
+                    self.deactivate(JobStatus::Aborted, true);
+                }
+                let p = self.st.jobs.entry(id.to_string()).or_default();
+                p.status = JobStatus::Aborted;
+                p.last_error = Some(ErrInfo { class: "user".into(), code: "skipped".into(), text: "skipped".into(), t: self.now });
+                self.log(LogLevel::Info, Some(id), None, "skip_job", "job skipped for tonight");
+            }
         }
         self.dirty = true;
         vec![]
@@ -713,6 +746,8 @@ impl Engine {
         new.rev = self.plan.rev + 1;
         self.plan = new;
         self.plan_changed(true);
+        // The running job may have been turned off.
+        self.recheck = true;
         self.plan_dirty = true;
         self.plan_pub = true;
         self.log(LogLevel::Info, None, None, "plan_saved", format!("plan saved (rev {})", self.plan.rev));
@@ -1405,11 +1440,12 @@ impl Engine {
             let mut p = self.st.jobs.get(&job.id).cloned().unwrap_or_default();
             p.align(&job.frames);
             let running = self.active.as_ref().is_some_and(|a| a.job == job.id);
+            let skipped = p.last_error.as_ref().is_some_and(|e| e.code == "skipped");
             json!({
                 "id": job.id, "status": p.status, "done": p.done,
                 "total": job.frames.iter().map(|f| f.count).collect::<Vec<_>>(),
                 "aborts": p.aborts, "cooldown_until": p.cooldown_until, "last_error": p.last_error,
-                "why_not": if running { None } else { self.why_not(job) },
+                "skipped": skipped, "why_not": if running { None } else { self.why_not(job) },
             })
         }).collect();
         let sun_alt = self.world.site.map(|(lat, lon)| {

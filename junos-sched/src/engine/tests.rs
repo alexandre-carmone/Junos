@@ -575,14 +575,44 @@ fn skip_and_reset_a_job() {
     h.run_batch();
     h.seqv(1, 3);
     h.take();
+    // Not reset while it runs.
+    assert_eq!(h.control("reset_job", Some("cal"))["errors"][0]["code"], "job_active");
     assert_eq!(h.control("skip_job", Some("cal"))["ok"], true);
     assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
-    assert_eq!(job(&h)["status"], "aborted");
+    assert_eq!((job(&h)["status"].as_str(), job(&h)["skipped"].as_bool()), (Some("aborted"), Some(true)));
     assert_eq!(h.state()["run"], "stopped");
+    // Unskip: idle again, its count kept.
+    assert_eq!(h.control("unskip", Some("cal"))["ok"], true);
+    let j = job(&h);
+    assert_eq!((j["status"].as_str(), j["skipped"].as_bool(), j["done"].clone()), (Some("idle"), Some(false), json!([1])));
+    assert!(j["last_error"].is_null() && j["cooldown_until"].is_null());
+    assert_eq!(h.control("unskip", Some("cal"))["errors"][0]["code"], "not_aborted");
     assert_eq!(h.control("reset_job", Some("cal"))["ok"], true);
     assert_eq!(job(&h)["done"], json!([0]));
     assert_eq!(h.control("reset_job", Some("nope"))["errors"][0]["code"], "no_job");
     assert_eq!(h.control("ack", None)["ok"], true);
+}
+
+#[test]
+fn unticking_the_running_job_stops_it() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    h.run_batch();
+    h.seqv(1, 3);
+    h.take();
+    let mut p = darks(3);
+    p.rev = 0;
+    p.jobs[0].enabled = false;
+    h.input(Input::PlanSave { req: json!(1), base_rev: 0, plan: serde_json::to_value(&p).unwrap() });
+    assert_eq!(h.reply()["ok"], true);
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    let j = job(&h);
+    assert_eq!((j["status"].as_str(), j["aborts"].as_u64(), j["why_not"].as_str()), (Some("idle"), Some(0), Some("disabled")));
+    assert!(h.state()["active"].is_null());
+    // Our stop's Idle is no outside stop.
+    h.capture("Idle");
+    h.advance(6);
+    assert_ne!(h.state()["run"], "paused");
 }
 
 #[test]

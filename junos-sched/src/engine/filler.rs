@@ -134,6 +134,17 @@ impl Engine {
         }
     }
 
+    /// Turn the filler on or off for tonight (`skip_job` / `reset_job`,
+    /// `unskip` on `FILLER`).
+    pub(super) fn filler_tonight(&mut self, on: bool) {
+        self.fill.off = (!on).then(|| self.st.night.clone());
+    }
+
+    /// The filler is off tonight.
+    pub(super) fn filler_off(&self) -> bool {
+        self.fill.off.as_deref() == Some(self.st.night.as_str())
+    }
+
     /// A Library job waits for an index.
     pub(super) fn library_wait(&self) -> bool {
         self.fill.lib.is_none() || self.fill.asked.is_some()
@@ -230,7 +241,7 @@ impl Engine {
             return false;
         }
         self.fill.tried = Some(self.now);
-        if self.fill.asked.is_some() || self.fill.off.as_deref() == Some(self.st.night.as_str()) {
+        if self.fill.asked.is_some() || self.filler_off() {
             return false;
         }
         let Some(rig) = self.world.profile.as_ref().and_then(|p| self.plan.rigs.iter().find(|r| r.profile == *p)) else {

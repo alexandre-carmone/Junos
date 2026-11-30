@@ -10,9 +10,10 @@
 //! enough from the Moon. A Library job also waits for a library index
 //! (`filler.rs`); with nothing eligible, the dark filler may run there.
 //!
-//! The running job's constraints are checked again after each batch and
-//! every minute: one that stops holding stops the job (`capture_stop`, the
-//! engine's own, and junos-guider's `stop_capture`) and leaves it idle — a condition, not an abort, so it may
+//! The running job's constraints are checked again after each batch, after
+//! a plan save and every minute: one that stops holding, or the job turned
+//! off, stops the job (`capture_stop`, the engine's own, and junos-guider's
+//! `stop_capture`) and leaves it idle — a condition, not an abort, so it may
 //! run again when it holds. The night ends at dawn (the sun rising past
 //! `dawn_sun_alt`), or once nothing could run before it: guiding stops, the
 //! mount parks with `park_at_end`, the run is stopped. The mount parking or
@@ -209,10 +210,12 @@ impl Engine {
         }
     }
 
-    /// Stop the running job when its constraints no longer hold.
+    /// Stop the running job when it was turned off or its constraints no
+    /// longer hold.
     pub(super) fn check_active(&mut self) {
         let Some(job) = self.active_job() else { return };
-        let Some(code) = self.constraints(job, self.now) else { return };
+        let off = self.plan.jobs.iter().any(|j| j.id == job.id && !j.enabled);
+        let Some(code) = (if off { Some("disabled") } else { self.constraints(job, self.now) }) else { return };
         let id = job.id.clone();
         self.log(LogLevel::Info, Some(&id), None, "condition", format!("stopped: {code}; it runs again once its constraints hold"));
         self.deactivate(JobStatus::Idle, true);
