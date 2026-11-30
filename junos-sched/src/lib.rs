@@ -6,3 +6,4 @@
 
 pub mod astro;
 pub mod esq;
+pub mod model;
