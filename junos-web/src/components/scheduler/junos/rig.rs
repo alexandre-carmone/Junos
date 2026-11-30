@@ -39,6 +39,8 @@ pub fn RigSheet(
     profiles: RwSignal<Vec<ProfileInfo>>,
     /// INDI devices, suggestions for the camera and the cap.
     devices: RwSignal<Vec<DeviceInfo>>,
+    /// A rig's profile was renamed (old, new), once the server took it.
+    on_rename: Callback<(String, String)>,
     on_close: Callback<()>,
     lang: RwSignal<Lang>,
 ) -> impl IntoView {
@@ -54,7 +56,14 @@ pub fn RigSheet(
     // Open on the first rig, if any.
     pick(rigs.with_untracked(|r| (!r.is_empty()).then_some(0)));
 
-    let pending = Pending::new(ctl, on_close);
+    // The rename the save in flight makes, told once it is taken.
+    let renamed = RwSignal::new(None::<(String, String)>);
+    let pending = Pending::new(ctl, Callback::new(move |()| {
+        if let Some(r) = renamed.get_untracked() {
+            on_rename.run(r);
+        }
+        on_close.run(());
+    }));
     let in_use = move || {
         let profile = sel.get().and_then(|i| rigs.with(|r| r.get(i).map(|r| r.profile.clone())));
         profile.is_some_and(|p| ctl.plan().jobs.iter().any(|j| j.rig == p))
@@ -65,23 +74,33 @@ pub fn RigSheet(
         rig.camera = rig.camera.trim().to_string();
         rig.cap = rig.cap.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         let mut plan = ctl.plan_untracked();
+        let mut rename = None;
         match sel.get_untracked().filter(|i| *i < plan.rigs.len()) {
             Some(i) => {
                 let old = std::mem::replace(&mut plan.rigs[i], rig.clone()).profile;
                 if old != rig.profile {
                     plan.jobs.iter_mut().filter(|j| j.rig == old).for_each(|j| j.rig = rig.profile.clone());
+                    rename = Some((old, rig.profile.clone()));
                 }
             }
             None => plan.rigs.push(rig),
         }
-        pending.track(ctl.save(&plan));
+        let req = ctl.save(&plan);
+        if req.is_some() {
+            renamed.set(rename);
+        }
+        pending.track(req);
     };
     let on_delete = move |_| {
         let Some(i) = sel.get_untracked() else { return };
         let mut plan = ctl.plan_untracked();
         if i < plan.rigs.len() {
             plan.rigs.remove(i);
-            pending.track(ctl.save(&plan));
+            let req = ctl.save(&plan);
+            if req.is_some() {
+                renamed.set(None);
+            }
+            pending.track(req);
         }
     };
 

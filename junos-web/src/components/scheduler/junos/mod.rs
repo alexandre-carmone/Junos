@@ -438,7 +438,11 @@ pub fn JunosScheduler(
             </Show>
             <Show when=move || rigs_open.get()>
                 {sheet(move || tr().jsched_rigs, move || rigs_open.set(false), view! {
+                    // A rename reaches the job being edited too.
                     <RigSheet ctl=ctl profiles=profiles devices=devices
+                              on_rename=Callback::new(move |(old, new): (String, String)| {
+                                  draft.job.update(|j| if j.rig == old { j.rig = new });
+                              })
                               on_close=Callback::new(move |()| rigs_open.set(false)) lang=lang />
                 })}
             </Show>
