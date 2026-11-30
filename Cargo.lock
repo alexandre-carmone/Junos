@@ -1650,6 +1650,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "junos-sched"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "junos-server"
 version = "0.1.0"
 dependencies = [
@@ -1661,6 +1669,7 @@ dependencies = [
  "futures-util",
  "if-addrs",
  "image",
+ "junos-sched",
  "libc",
  "mime_guess",
  "rcgen",
@@ -1686,6 +1695,7 @@ dependencies = [
  "gloo-net 0.5.0",
  "gloo-timers",
  "js-sys",
+ "junos-sched",
  "leptos",
  "roxmltree",
  "serde",

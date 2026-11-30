@@ -28,6 +28,7 @@ check:
     cargo check -p junos-web --target wasm32-unknown-unknown
     cargo check -p junos-server
     cargo check -p junos-guider --features sim
+    cargo check -p junos-sched --tests
     python3 scripts/check_i18n.py
 
 # Run the unit tests. Server-side only: junos-web is wasm-only (wgpu's
@@ -36,6 +37,7 @@ check:
 test:
     cargo test -p junos-server
     cargo test -p junos-guider
+    cargo test -p junos-sched
 
 # Dev loop: trunk watch in one terminal, `just dev-server` in another.
 dev-wasm: ensure-trunk

@@ -1,5 +1,5 @@
 [workspace]
-members = ["junos-server", "junos-web", "junos-guider"]
+members = ["junos-server", "junos-web", "junos-guider", "junos-sched"]
 default-members = ["junos-server"]
 resolver = "2"
 

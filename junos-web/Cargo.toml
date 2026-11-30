@@ -69,3 +69,4 @@ bytemuck             = { version = "1", features = ["derive"] }
 fuzzy-matcher        = "0.3"
 # Reads the Scheduler's .esl / .esq files for Files › Planning.
 roxmltree            = "0.20"
+junos-sched          = { path = "../junos-sched" }

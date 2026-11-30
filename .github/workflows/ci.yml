@@ -41,6 +41,9 @@ jobs:
       - name: cargo check (guider, as packaged)
         run: cargo check -p junos-guider
 
+      - name: cargo check (scheduler)
+        run: cargo check -p junos-sched --tests
+
       - name: cargo check (web / wasm)
         run: cargo check -p junos-web --target wasm32-unknown-unknown
 
@@ -50,6 +53,9 @@ jobs:
       # junos-web is wasm-only, so only the server and guider tests run here.
       - name: cargo test (server)
         run: cargo test -p junos-server
+
+      - name: cargo test (scheduler)
+        run: cargo test -p junos-sched
 
       # These two INDI tests wait on real time and can fail on a loaded
       # runner: they run alone in the next step.
