@@ -111,7 +111,7 @@ fn sexagesimal_ok(s: &str) -> bool {
 
 /// The target as J2000 degrees, once the coordinates are valid. 0h / 0°
 /// counts as none: that's what `CoordInput` holds while its fields are empty.
-fn target_deg(ra: &str, dec: &str) -> Option<(f64, f64)> {
+pub(super) fn target_deg(ra: &str, dec: &str) -> Option<(f64, f64)> {
     let (h, d) = (hms_string_to_hours(ra), dms_string_to_degrees(dec));
     let ok = sexagesimal_ok(ra) && sexagesimal_ok(dec) && (0.0..24.0).contains(&h) && (-90.0..=90.0).contains(&d)
         && (h, d) != (0.0, 0.0);
@@ -335,6 +335,80 @@ fn altitude_card(
     }
 }
 
+/// The target card: a name with its catalog lookup, the J2000 coordinates
+/// and the position angle. Shared with the Junos mode's job editor.
+pub(super) fn target_card(
+    name: RwSignal<String>,
+    ra: RwSignal<String>,
+    dec: RwSignal<String>,
+    pa: RwSignal<String>,
+    found: RwSignal<Option<Option<String>>>,
+    lang: RwSignal<Lang>,
+) -> impl IntoView {
+    let tr = move || t(lang.get());
+    let dso_catalog = use_context::<RwSignal<Option<Arc<DsoCatalogData>>>>();
+
+    // Catalog lookup: an exact name first, else the first one containing it
+    // — but not as a longer number ("NGC 224" must not pick NGC 2247).
+    let search = move || {
+        let q = name.get_untracked().trim().to_lowercase();
+        if q.is_empty() { return; }
+        let hit = dso_catalog.and_then(|c| c.get_untracked()).and_then(|cat| {
+            let find = |exact: bool| cat.dsos.iter().find(|e| {
+                let n = e.name.to_lowercase();
+                if exact {
+                    n == q
+                } else {
+                    n.match_indices(&q).any(|(i, _)| !n[i + q.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                }
+            });
+            find(true).or_else(|| find(false)).map(|e| (e.name.clone(), e.ra_deg as f64, e.dec_deg as f64))
+        });
+        if let Some((_, ra_deg, dec_deg)) = &hit {
+            ra.set(hours_to_hms_string(ra_deg / 15.0));
+            dec.set(degrees_to_dms_string(*dec_deg));
+        }
+        found.set(Some(hit.map(|(name, ..)| name)));
+    };
+
+    view! {
+        // Target: name + catalog lookup, coordinates (J2000), PA.
+        <div class=CARD>
+            <span class=CARD_TITLE>{move || tr().sched_target_label}</span>
+            <div class="flex gap-2">
+                <input type="text" class="input flex-1 min-w-0" enterkeyhint="search"
+                       placeholder=move || tr().sched_target_placeholder
+                       prop:value=move || name.get()
+                       on:input=move |ev| { name.set(event_target_value(&ev)); found.set(None); }
+                       on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { search() } />
+                <button class="btn btn-ghost shrink-0 px-3" title=move || tr().sched_search_catalog
+                        on:click=move |_| search()>
+                    <span class="inline-block w-4 h-4" inner_html=SEARCH_ICON></span>
+                </button>
+            </div>
+            {move || found.get().map(|hit| match hit {
+                Some(name) => view! { <span class="text-xs text-state-ok">{format!("\u{2713} {name}")}</span> }.into_any(),
+                None => view! { <span class="text-xs text-state-warn">{tr().sched_not_found}</span> }.into_any(),
+            })}
+            <div class=ROW>
+                <span class=format!("{LABEL} flex-1")>{move || tr().sched_ra_label}</span>
+                <CoordInput mode=CoordMode::Hms value=ra aria_label="RA" />
+            </div>
+            <div class=ROW>
+                <span class=format!("{LABEL} flex-1")>{move || tr().sched_dec_label}</span>
+                <CoordInput mode=CoordMode::DmsSigned value=dec aria_label="Dec" />
+            </div>
+            <div class=ROW>
+                <span class=format!("{LABEL} flex-1")>{move || tr().sched_pa_label}</span>
+                <input type="number" step="1" class=NUM
+                       prop:value=move || pa.get()
+                       on:input=move |ev| pa.set(event_target_value(&ev)) />
+                <span class="w-3 text-sm text-text-muted">"\u{00b0}"</span>
+            </div>
+        </div>
+    }
+}
+
 #[component]
 pub fn AddJobSheet(
     form: AddJobForm,
@@ -354,7 +428,6 @@ pub fn AddJobSheet(
 ) -> impl IntoView {
     let tr = move || t(lang.get());
     let f = form;
-    let dso_catalog = use_context::<RwSignal<Option<Arc<DsoCatalogData>>>>();
 
     // An error goes away once the inputs it was about change.
     Effect::new(move |_| {
@@ -366,29 +439,6 @@ pub fn AddJobSheet(
         f.end.track();
         f.error.set(None);
     });
-
-    // Catalog lookup: an exact name first, else the first one containing it
-    // — but not as a longer number ("NGC 224" must not pick NGC 2247).
-    let search = move || {
-        let q = f.name.get_untracked().trim().to_lowercase();
-        if q.is_empty() { return; }
-        let hit = dso_catalog.and_then(|c| c.get_untracked()).and_then(|cat| {
-            let find = |exact: bool| cat.dsos.iter().find(|e| {
-                let n = e.name.to_lowercase();
-                if exact {
-                    n == q
-                } else {
-                    n.match_indices(&q).any(|(i, _)| !n[i + q.len()..].starts_with(|c: char| c.is_ascii_digit()))
-                }
-            });
-            find(true).or_else(|| find(false)).map(|e| (e.name.clone(), e.ra_deg as f64, e.dec_deg as f64))
-        });
-        if let Some((_, ra, dec)) = &hit {
-            f.ra.set(hours_to_hms_string(ra / 15.0));
-            f.dec.set(degrees_to_dms_string(*dec));
-        }
-        f.found.set(Some(hit.map(|(name, ..)| name)));
-    };
 
     let on_add = move |_| {
         let tr = t(lang.get_untracked());
@@ -545,40 +595,7 @@ pub fn AddJobSheet(
         <div class="flex-1 min-h-0 overflow-y-auto [overscroll-behavior:contain] p-3">
             <div class="grid gap-3 md:grid-cols-2 md:items-start">
                 <div class="min-w-0 flex flex-col gap-3">
-                    // Target: name + catalog lookup, coordinates (J2000), PA.
-                    <div class=CARD>
-                        <span class=CARD_TITLE>{move || tr().sched_target_label}</span>
-                        <div class="flex gap-2">
-                            <input type="text" class="input flex-1 min-w-0" enterkeyhint="search"
-                                   placeholder=move || tr().sched_target_placeholder
-                                   prop:value=move || f.name.get()
-                                   on:input=move |ev| { f.name.set(event_target_value(&ev)); f.found.set(None); }
-                                   on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { search() } />
-                            <button class="btn btn-ghost shrink-0 px-3" title=move || tr().sched_search_catalog
-                                    on:click=move |_| search()>
-                                <span class="inline-block w-4 h-4" inner_html=SEARCH_ICON></span>
-                            </button>
-                        </div>
-                        {move || f.found.get().map(|hit| match hit {
-                            Some(name) => view! { <span class="text-xs text-state-ok">{format!("\u{2713} {name}")}</span> }.into_any(),
-                            None => view! { <span class="text-xs text-state-warn">{tr().sched_not_found}</span> }.into_any(),
-                        })}
-                        <div class=ROW>
-                            <span class=format!("{LABEL} flex-1")>{move || tr().sched_ra_label}</span>
-                            <CoordInput mode=CoordMode::Hms value=f.ra aria_label="RA" />
-                        </div>
-                        <div class=ROW>
-                            <span class=format!("{LABEL} flex-1")>{move || tr().sched_dec_label}</span>
-                            <CoordInput mode=CoordMode::DmsSigned value=f.dec aria_label="Dec" />
-                        </div>
-                        <div class=ROW>
-                            <span class=format!("{LABEL} flex-1")>{move || tr().sched_pa_label}</span>
-                            <input type="number" step="1" class=NUM
-                                   prop:value=move || f.pa.get()
-                                   on:input=move |ev| f.pa.set(event_target_value(&ev)) />
-                            <span class="w-3 text-sm text-text-muted">"\u{00b0}"</span>
-                        </div>
-                    </div>
+                    {target_card(f.name, f.ra, f.dec, f.pa, f.found, lang)}
 
                     // Where the target is tonight, and this job's session on it.
                     {altitude_card(f, site, jobs, lang)}
