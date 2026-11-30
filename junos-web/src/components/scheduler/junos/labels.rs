@@ -125,7 +125,7 @@ pub fn why_not_text(tr: &'static Translations, v: &Value) -> Option<String> {
     let label = match v.as_str()? {
         "" | "disabled" | "done" | "aborted" | "error" => return None,
         "invalid" => tr.jsched_why_invalid,
-        "library" => tr.jsched_why_library,
+        "library_scan" => tr.jsched_why_library_scan,
         "cooling" => tr.jsched_why_cooling,
         "kstars_away" => tr.jsched_why_kstars_away,
         "ekos_offline" => tr.jsched_why_ekos_offline,
@@ -173,6 +173,7 @@ pub fn run_reason(tr: &'static Translations, state: &Value) -> Option<String> {
         "dawn" => tr.jsched_reason_dawn,
         "night_over" => tr.jsched_reason_night_over,
         "waiting" => tr.jsched_reason_waiting,
+        "filler" => tr.jsched_reason_filler,
         code @ ("park_failed" | "step_failed") => {
             let label = if code == "park_failed" { tr.jsched_reason_park_failed } else { tr.jsched_reason_step_failed };
             return Some(match text {
@@ -227,6 +228,7 @@ pub fn issue_text(tr: &'static Translations, code: &str, text: &str) -> String {
     let label = match code {
         "job_id" => tr.jsched_issue_job_id,
         "job_id_duplicate" => tr.jsched_issue_job_id_duplicate,
+        "job_id_reserved" => tr.jsched_issue_job_id_reserved,
         "rig_missing" => tr.jsched_issue_rig_missing,
         "rig_duplicate" => tr.jsched_issue_rig_duplicate,
         "no_capture" => tr.jsched_issue_no_capture,
