@@ -18,7 +18,9 @@
 //!   (`CameraState::processGuidingFailed`, camerastate.cpp:205): a capture
 //!   `Aborted` within 10 s of one, either way round, fails `guide_lost`,
 //!   which runs the policy's `on_guide_lost` before the retry.
-//! - A failed meridian flip (`meridianFlipStatus` 6) fails the batch.
+//! - A failed meridian flip is no state of its own: KStars never sets
+//!   `meridianFlipStatus` 6, it reports 5 (completed) and tries again in
+//!   4 min (meridianflipstate.cpp:284-310).
 //!
 //! A job guided by junos-guider dithers between its light batches, watches
 //! the guiding during them and guides again after a flip (`JunosCap`,
@@ -222,9 +224,6 @@ impl CaptureRun {
     }
 
     pub fn on(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
-        if matches!(ev, Some(Ev::Flip(6))) && !matches!(self.phase, Phase::Finished) {
-            return Fail::step("flip_failed", "the meridian flip failed");
-        }
         if !matches!(self.phase, Phase::Finished) && self.junos.as_mut().is_some_and(|j| j.flip(cx, ev)) {
             self.phase = Phase::Guider;
             return Res::Pending;

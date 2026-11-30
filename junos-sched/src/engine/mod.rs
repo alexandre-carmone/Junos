@@ -30,8 +30,9 @@
 //! sends makes the module's `Aborted` / `Idle` its own for 15 s.
 //!
 //! Step timers run on a step clock that stands still while a meridian flip
-//! is under way (`meridianFlipStatus` 1–5): Ekos owns the flip, and the
-//! steps ignore align / guide / focus terminal states meanwhile.
+//! is under way (`meridianFlipStatus` 3–5: accepted, running, completed):
+//! Ekos owns the flip, and the steps ignore align / guide / focus terminal
+//! states meanwhile.
 //!
 //! Wire (the `junos_sched_*` family, all times unix ms): the engine
 //! publishes the stickies `junos_sched_plan {plan}`, `junos_sched_state`

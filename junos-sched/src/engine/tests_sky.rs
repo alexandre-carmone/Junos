@@ -338,8 +338,13 @@ fn a_meridian_flip_freezes_the_watchdogs() {
     h.go();
     h.run_batch();
     h.ks("new_capture_state", json!({"expv": 9.0, "expr": 10.0}));
-    h.advance(100);
-    for n in 1..=4 {
+    h.advance(50);
+    // Planned and waiting are no flip yet: the clock runs.
+    h.flip(1);
+    h.advance(25);
+    h.flip(2);
+    h.advance(25);
+    for n in 3..=4 {
         h.flip(n);
         h.advance(100);
     }
@@ -350,17 +355,19 @@ fn a_meridian_flip_freezes_the_watchdogs() {
     assert!(!types(&h.sent()).contains(&"capture_stop".to_string()), "130 s of unfrozen time not reached");
     h.advance(1);
     assert!(h.logged("camera_stall"));
+}
 
-    // A failed flip fails the batch.
-    let mut h = H::new(light(vec![StepKind::Capture], 3));
+#[test]
+fn a_planned_flip_hides_nothing() {
+    // The hour angle passed the flip during Focus: PLANNED until Capture
+    // asks for it, which an idle Capture never does.
+    let mut h = H::new(light(vec![StepKind::Focus, StepKind::Capture], 2));
     h.online();
     h.go();
-    h.run_batch();
+    h.focus("In Progress");
     h.flip(1);
-    h.flip(6);
-    assert!(h.logged("flip_failed"));
-    assert_eq!(h.attempt(), 2);
-    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    h.focus("Complete");
+    assert_eq!(h.kind(), "capture");
 }
 
 #[test]
@@ -371,7 +378,7 @@ fn a_meridian_flip_hides_align_terminal_states() {
     h.at(RA_H * 15.0, DEC);
     h.go();
     h.align("In Progress");
-    h.flip(1);
+    h.flip(3);
     h.align("Aborted");
     h.advance(400);
     assert_eq!((h.kind(), h.attempt()), (json!("align"), json!(1)));

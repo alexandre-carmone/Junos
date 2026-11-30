@@ -19,7 +19,7 @@
 //!   focus message extending the wait.
 //! - `guide_start` on a parked mount only opens a box on the desktop
 //!   (guide.cpp:1794); `guide_clear` clears the calibration.
-//! - During a meridian flip (`meridianFlipStatus` 1–5) Ekos stops and
+//! - During a meridian flip (`meridianFlipStatus` 3–5) Ekos stops and
 //!   restarts guiding and may abort align or focus itself: their terminal
 //!   states are ignored then (the engine's step clock is frozen meanwhile).
 

@@ -92,7 +92,8 @@ pub struct World {
     /// J2000 position, degrees.
     pub ra0:        Option<f64>,
     pub de0:        Option<f64>,
-    /// `meridianFlipStatus`: 0 none … 4 running, 5 completed, 6 error.
+    /// `meridianFlipStatus` (`MeridianFlipMountState`): 0 none, 1 planned,
+    /// 2 waiting, 3 accepted, 4 running, 5 completed (6, error, is never set).
     pub flip:       i64,
     pub guide:      String,
     pub focus:      String,
@@ -307,10 +308,13 @@ impl World {
         matches!(self.align.as_str(), "In Progress" | "Successful" | "Syncing" | "Slewing" | "Rotating" | "Suspended")
     }
 
-    /// A meridian flip is under way: planned … completed
-    /// (`MeridianFlipMountState`, meridianflipstate.h:51); 6 is its error.
+    /// A meridian flip is under way: accepted … completed
+    /// (`MeridianFlipMountState`, meridianflipstate.h:51). Planned and
+    /// waiting are not: the hour angle passed the flip and the mount waits
+    /// for Capture to ask for it (meridianflipstate.cpp:249-261), which with
+    /// Capture idle may last for ever.
     pub fn flipping(&self) -> bool {
-        (1..=5).contains(&self.flip)
+        (3..=5).contains(&self.flip)
     }
 
     /// The mount's J2000 position, degrees, once KStars sent one.
