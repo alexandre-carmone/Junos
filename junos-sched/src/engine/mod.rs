@@ -1555,6 +1555,10 @@ impl Engine {
                 "skipped": skipped, "why_not": if running { None } else { self.why_not(job) },
             })
         }).collect();
+        // The dark filler off for tonight (skipped, aborted, its frames gone
+        // astray): `unskip` puts it back.
+        let filler_off = self.plan.settings.filler.is_some()
+            && (self.filler_off() || self.st.jobs.get(FILLER).is_some_and(|p| p.status == JobStatus::Aborted));
         let sun_alt = self.world.site.map(|(lat, lon)| {
             let jd = self.now as f64 / 86_400_000.0 + 2_440_587.5;
             (twilight::sun_alt(jd, lat, lon) * 10.0).round() / 10.0
@@ -1562,7 +1566,7 @@ impl Engine {
         json!({
             "run": self.run, "reason": self.reason, "reason_code": self.reason_code,
             "links": {"kstars": self.world.attached, "online": self.world.online, "guider": self.world.guider},
-            "active": active, "batch": batch, "jobs": jobs, "sun_alt": sun_alt,
+            "active": active, "batch": batch, "jobs": jobs, "filler_off": filler_off, "sun_alt": sun_alt,
             "alerts": self.st.alerts, "rev": self.plan.rev,
         })
     }

@@ -131,8 +131,10 @@ fn the_filler_can_be_skipped_and_brought_back() {
     h.library(vec![]);
     h.advance(30);
     assert!(h.state()["active"].is_null());
+    assert_eq!(h.state()["filler_off"], true);
     // Unskip turns it on again.
     assert_eq!(h.control("unskip", Some(FILLER))["ok"], true);
+    assert_eq!(h.state()["filler_off"], false);
     assert_eq!(h.control("unskip", Some(FILLER))["errors"][0]["code"], "not_aborted");
     h.advance(11);
     assert_eq!(h.state()["active"]["job"], FILLER);
