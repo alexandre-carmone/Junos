@@ -1,12 +1,17 @@
 //! The internal scheduler's task: it owns `junos_sched`'s engine, feeds it
-//! KStars' text, the KStars link, the browsers' `junos_sched_*` requests and
-//! their stops, and a 1 s tick, then carries out what it returns.
+//! KStars' text, the KStars link, junos-guider's events, states and replies,
+//! the browsers' `junos_sched_*` requests and their stops, and a 1 s tick,
+//! then carries out what it returns.
 //!
-//! The inputs come through inline taps (`kstars_ws.rs`, `proxy.rs`) into an
-//! unbounded queue, not from the hub's broadcast, which drops messages when
-//! a reader lags: a lost `Aborted` or load reply could not be recovered.
+//! The inputs come through inline taps (`kstars_ws.rs`, `proxy.rs`,
+//! `guider.rs`) into an unbounded queue, not from the hub's broadcast, which
+//! drops messages when a reader lags: a lost `Aborted` or load reply could
+//! not be recovered.
 //!
 //! What the engine returns is done in order:
+//! - a junos-guider call goes through `GuiderLink::call`; its reply, or the
+//!   `-32603` error it gets at once without the daemon, comes back as an
+//!   `Input::GuiderReply`;
 //! - a KStars command goes to the attached session, given 5 s to queue. A
 //!   command that can't (no session, a stalled socket) is only logged: the
 //!   steps' own accept timers and watchdogs turn it into `no_response`, and
@@ -31,6 +36,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
+use crate::guider::GuiderLink;
 use crate::hub::Hub;
 use crate::taskqueue::write_atomic;
 
@@ -76,6 +82,17 @@ impl SchedHandle {
     /// The KStars message session opened or closed.
     pub fn ks_attached(&self, on: bool) {
         self.send(Input::KsAttached(on));
+    }
+
+    /// A junos-guider `guider_event` or `guider_state` (the link's detach
+    /// is a `guider_state {attached:false}`).
+    pub fn guider(&self, text: &str) {
+        self.send(Input::Guider(text.to_string()));
+    }
+
+    /// The reply to the scheduler's `GuiderLink::call` `id`.
+    pub fn guider_reply(&self, id: String, result: Option<Value>, error: Option<Value>) {
+        self.send(Input::GuiderReply { id, result, error });
     }
 
     /// A browser message: `true` when it was the scheduler's
@@ -125,9 +142,21 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".junos-scheduler"))
 }
 
-/// Start the task, its engine rebuilt from `dir`'s `plan.json` and
-/// `state.json`.
-pub fn spawn(hub: Hub, dir: PathBuf) -> SchedHandle {
+/// The scheduler's queue, drained by `spawn`'s task.
+pub struct Inbox(mpsc::UnboundedReceiver<Msg>);
+
+/// The scheduler's way in, made before its task since the guider link taps
+/// into it.
+pub fn inbox() -> (SchedHandle, Inbox) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    // The engine's stickies go out on its first input.
+    let _ = tx.send(Msg::Engine(Input::Tick));
+    (SchedHandle { tx }, Inbox(rx))
+}
+
+/// Start the task on `inbox`, its engine rebuilt from `dir`'s `plan.json`
+/// and `state.json`, its junos-guider calls made through `guider`.
+pub fn spawn(hub: Hub, dir: PathBuf, guider: GuiderLink, inbox: Inbox) {
     let esq_dir = dir.join("esq");
     if let Err(e) = std::fs::create_dir_all(&esq_dir) {
         error!("Scheduler folder {} unusable: {e}", esq_dir.display());
@@ -137,11 +166,7 @@ pub fn spawn(hub: Hub, dir: PathBuf) -> SchedHandle {
     info!("Scheduler: {} job(s), plan rev {}, in {}", plan.jobs.len(), plan.rev, dir.display());
     let cfg = EngineCfg { utc_offset_min: utc_offset_min(), esq_dir: esq_dir.to_string_lossy().into_owned() };
     let engine = Engine::new(plan, state, cfg);
-    let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run(engine, rx, hub, dir));
-    // The engine's stickies go out on its first input.
-    let _ = tx.send(Msg::Engine(Input::Tick));
-    SchedHandle { tx }
+    tokio::spawn(run(engine, inbox.0, hub, guider, dir));
 }
 
 /// A JSON file, or `None`; one that doesn't parse is set aside as
@@ -176,7 +201,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-async fn run(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<Msg>, hub: Hub, dir: PathBuf) {
+async fn run(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<Msg>, hub: Hub, guider: GuiderLink, dir: PathBuf) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -208,13 +233,14 @@ async fn run(mut engine: Engine, mut rx: mpsc::UnboundedReceiver<Msg>, hub: Hub,
             }
         }
         for out in outs {
-            execute(&hub, &dir, out).await;
+            execute(&hub, &guider, &dir, out).await;
         }
     }
 }
 
-async fn execute(hub: &Hub, dir: &Path, out: Out) {
+async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
     match out {
+        Out::GuiderRpc { id, method, params } => guider.call(id, method, params),
         Out::Ks(text) => match tokio::time::timeout(SEND_TIMEOUT, hub.send_to_kstars(text)).await {
             Ok(true) => {}
             Ok(false) => debug!("Scheduler command dropped: no KStars session"),
@@ -319,7 +345,9 @@ mod tests {
         let (ks_tx, mut ks_rx) = mpsc::channel(64);
         *hub.kstars_msg_tx.lock().await = Some(ks_tx);
         let mut browser = hub.subscribe();
-        let sched = spawn(hub.clone(), dir.clone());
+        let (sched, inbox) = inbox();
+        let guider = GuiderLink::spawn(hub.clone(), "ws://127.0.0.1:1".into(), Some(sched.clone()));
+        spawn(hub.clone(), dir.clone(), guider, inbox);
 
         let plan = json!({
             "rigs": [{"profile": "Sim", "camera": "CCD Simulator"}],

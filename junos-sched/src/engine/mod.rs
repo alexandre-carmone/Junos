@@ -95,8 +95,12 @@ pub enum Input {
     Ks(String),
     /// The KStars message session opened or closed.
     KsAttached(bool),
-    /// junos-guider text, raw (only its link state is read in M1).
+    /// junos-guider text, raw: `guider_event`, `guider_state` (only its link
+    /// and app state are read so far).
     Guider(String),
+    /// The reply to an `Out::GuiderRpc`: `result` or `error` (`{code,
+    /// message}`), as `guider_rpc_result` carries them.
+    GuiderReply { id: String, result: Option<Value>, error: Option<Value> },
     /// `junos_sched_control {req, action, job?, id?}` (`id`: the alert an
     /// `ack` acknowledges; all of them without).
     Control { req: Value, action: String, job: Option<String>, id: Option<u64> },
@@ -123,6 +127,9 @@ pub enum Out {
     Persist { file: PersistFile, json: String },
     /// A whole message for every browser.
     Publish { text: String },
+    /// A junos-guider JSON-RPC call; `id` is `"s{n}"`, answered by an
+    /// `Input::GuiderReply` with the same `id`.
+    GuiderRpc { id: String, method: String, params: Value },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -351,6 +358,8 @@ impl Engine {
                 self.link_changed();
             }
             Input::Guider(text) => self.world.apply_guider(&text),
+            // No step calls junos-guider yet.
+            Input::GuiderReply { .. } => {}
             Input::Control { req, action, job, id } => self.control(req, &action, job.as_deref(), id),
             Input::PlanSave { req, base_rev, plan } => self.plan_save(req, base_rev, plan),
             Input::UserStop(ty) => {

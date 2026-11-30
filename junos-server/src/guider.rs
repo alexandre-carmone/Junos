@@ -13,6 +13,13 @@
 //! — every page counts its ids from 1 — and unwrapped in the reply. While
 //! the daemon is away a call is answered at once with a `-32603` error.
 //!
+//! The internal scheduler (`sched.rs`) calls the daemon too, through
+//! `GuiderLink::call` with ids `"s{n}"`: those replies go to the scheduler
+//! alone, never to a browser. The scheduler also gets every `guider_event`
+//! and `guider_state`, and the link's detach as `guider_state
+//! {attached:false}`, through an inline tap (`SchedHandle::guider`) rather
+//! than the hub's broadcast, which drops messages when a reader lags.
+//!
 //! Both ways go through bounded queues filled with `try_send`: a stalled
 //! daemon makes the relay drop browser commands rather than block a browser
 //! task, and a slow re-encode drops frames rather than hold up the events.
@@ -40,6 +47,7 @@ use tracing::{debug, info, warn};
 
 use crate::hub::{FrameKind, Hub, Outbound, CMD_CAP, GUIDER_PREFIX};
 use crate::kstars_ws::{frame_width, lite_jpeg, LITE_MAX_WIDTH, LITE_QUALITY};
+use crate::sched::SchedHandle;
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
@@ -146,13 +154,16 @@ pub struct GuiderLink {
     wants: Arc<Mutex<Wants>>,
     /// A session with the daemon is up.
     attached: Arc<AtomicBool>,
+    /// The scheduler's tap: its replies, the events and states, the detach.
+    sched: Option<SchedHandle>,
 }
 
 impl GuiderLink {
-    /// Start dialing the daemon at `url`, for the life of the server.
-    pub fn spawn(hub: Hub, url: String) -> Self {
+    /// Start dialing the daemon at `url`, for the life of the server, `sched`
+    /// tapping what the scheduler needs.
+    pub fn spawn(hub: Hub, url: String, sched: Option<SchedHandle>) -> Self {
         let (tx, rx) = mpsc::channel(CMD_CAP);
-        let link = Self { tx, wants: Arc::default(), attached: Arc::default() };
+        let link = Self { tx, wants: Arc::default(), attached: Arc::default(), sched };
         tokio::spawn(link.clone().run(hub, url, rx));
         link
     }
@@ -174,9 +185,28 @@ impl GuiderLink {
         let id = p.get("id").cloned().unwrap_or(Value::Null);
         p.insert("id".into(), json!(format!("b{browser}:{id}")));
         if !self.attached.load(Ordering::SeqCst) {
-            return Err(rpc_error(id, "junos-guider is not connected"));
+            return Err(rpc_error(id, NOT_CONNECTED));
         }
-        self.tx.try_send(v.to_string()).map_err(|_| rpc_error(id, "junos-guider is not answering"))
+        self.tx.try_send(v.to_string()).map_err(|_| rpc_error(id, NOT_ANSWERING))
+    }
+
+    /// Queue the scheduler's call `method(params)` under its `id` (`"s{n}"`).
+    /// The reply reaches the scheduler alone (`SchedHandle::guider_reply`),
+    /// and so does the `-32603` error it gets at once when the daemon is
+    /// away or stopped reading. A call queued as the link drops gets no
+    /// reply: the detach reaches the scheduler after it instead.
+    pub fn call(&self, id: String, method: String, params: Value) {
+        let text = json!({"type": "guider_rpc", "payload": {"method": method, "params": params, "id": id}});
+        let failed = if !self.attached() {
+            Some(NOT_CONNECTED)
+        } else if self.tx.try_send(text.to_string()).is_err() {
+            Some(NOT_ANSWERING)
+        } else {
+            None
+        };
+        if let (Some(message), Some(sched)) = (failed, &self.sched) {
+            sched.guider_reply(id, None, Some(internal_error(message)));
+        }
     }
 
     /// A browser's place in the frame filter.
@@ -232,7 +262,7 @@ impl GuiderLink {
                     self.session(ws, &hub, &mut rx, &frame_tx).await;
                     info!("junos-guider: link to {url} lost");
                     self.attached.store(false, Ordering::SeqCst);
-                    detach(&hub).await;
+                    detach(&hub, self.sched.as_ref()).await;
                     if start.elapsed() >= STABLE_SESSION {
                         backoff = MIN_BACKOFF;
                     }
@@ -279,7 +309,7 @@ impl GuiderLink {
                 msg = stream.next() => {
                     heard = Instant::now();
                     match msg {
-                        Some(Ok(Message::Text(text))) => from_daemon(text, hub, frames).await,
+                        Some(Ok(Message::Text(text))) => from_daemon(text, hub, frames, self.sched.as_ref()).await,
                         // tungstenite queued the reply; `close` flushes it
                         // (a `send` after the peer's close is refused).
                         Some(Ok(Message::Close(_))) => {
@@ -348,12 +378,20 @@ impl Drop for GuiderSlot {
     }
 }
 
+const NOT_CONNECTED: &str = "junos-guider is not connected";
+const NOT_ANSWERING: &str = "junos-guider is not answering";
+
+/// The JSON-RPC error of a call the daemon cannot answer.
+fn internal_error(message: &str) -> Value {
+    json!({"code": -32603, "message": message})
+}
+
 /// The `guider_rpc_result` error a browser gets for a call the daemon
 /// cannot answer.
 fn rpc_error(id: Value, message: &str) -> String {
     json!({
         "type": "guider_rpc_result",
-        "payload": {"id": id, "error": {"code": -32603, "message": message}},
+        "payload": {"id": id, "error": internal_error(message)},
     })
     .to_string()
 }
@@ -366,9 +404,10 @@ fn unwrap_id(id: &str) -> Option<(u64, Value)> {
 }
 
 /// One daemon message: a frame to the re-encode queue, the reply to the
-/// relay's own call to the log, a browser's reply to that browser, any other
-/// `guider_*` to the replay cache and every browser as is.
-async fn from_daemon(text: String, hub: &Hub, frames: &mpsc::Sender<Value>) {
+/// relay's own call to the log, the scheduler's reply to the scheduler, a
+/// browser's reply to that browser, any other `guider_*` to the replay cache
+/// and every browser as is (an event or a state to the scheduler too).
+async fn from_daemon(text: String, hub: &Hub, frames: &mpsc::Sender<Value>, sched: Option<&SchedHandle>) {
     let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
         return;
     };
@@ -392,6 +431,16 @@ async fn from_daemon(text: String, hub: &Hub, frames: &mpsc::Sender<Value>) {
                 }
                 return;
             }
+            if let Some(sid) = id.as_str().filter(|s| s.starts_with('s')) {
+                match sched {
+                    Some(s) => {
+                        let p = &v["payload"];
+                        s.guider_reply(sid.to_string(), p.get("result").cloned(), p.get("error").cloned());
+                    }
+                    None => debug!("junos-guider: scheduler reply {sid} dropped"),
+                }
+                return;
+            }
             let Some((to, orig)) = id.as_str().and_then(unwrap_id) else {
                 debug!("junos-guider: reply to an unknown call dropped: {id}");
                 return;
@@ -400,6 +449,9 @@ async fn from_daemon(text: String, hub: &Hub, frames: &mpsc::Sender<Value>) {
             let _ = hub.browser_tx.send(Arc::new(Outbound::Reply { to, text: v.to_string() }));
         }
         _ => {
+            if let Some(s) = sched.filter(|_| matches!(ty, "guider_event" | "guider_state")) {
+                s.guider(&text);
+            }
             hub.capture(&text).await;
             hub.broadcast_text(text);
         }
@@ -427,11 +479,15 @@ impl GuiderLink {
     }
 }
 
-/// The daemon went away: browsers fall back to the Ekos guide UI.
-async fn detach(hub: &Hub) {
+/// The daemon went away: browsers fall back to the Ekos guide UI, and the
+/// scheduler is told the same way.
+async fn detach(hub: &Hub, sched: Option<&SchedHandle>) {
     hub.forget_guider().await;
     hub.clear_preview(FrameKind::Guider).await;
     let msg = json!({ "type": "guider_state", "payload": { "attached": false } }).to_string();
+    if let Some(s) = sched {
+        s.guider(&msg);
+    }
     hub.capture(&msg).await;
     hub.broadcast_text(msg);
 }
@@ -533,6 +589,9 @@ fn scale_xy(p: &mut Value, ratio: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::sched::Msg;
+    use junos_sched::engine::Input;
 
     #[test]
     fn overlay_positions_scale_and_measurements_do_not() {
@@ -638,7 +697,7 @@ mod tests {
     #[test]
     fn a_browser_call_is_wrapped_and_its_reply_unwrapped() {
         let (tx, mut rx) = mpsc::channel(8);
-        let link = GuiderLink { tx, wants: Arc::default(), attached: Arc::default() };
+        let link = GuiderLink { tx, wants: Arc::default(), attached: Arc::default(), sched: None };
         let call = r#"{"payload":{"id":3,"method":"loop"},"type":"guider_rpc"}"#;
         // The daemon is away: the browser is answered at once.
         let err: Value = serde_json::from_str(&link.forward(7, call).unwrap_err()).unwrap();
@@ -663,7 +722,7 @@ mod tests {
     #[test]
     fn frame_filter_sums_the_browsers_and_is_sent_on_change_only() {
         let (tx, mut rx) = mpsc::channel(8);
-        let link = GuiderLink { tx, wants: Arc::default(), attached: Arc::default() };
+        let link = GuiderLink { tx, wants: Arc::default(), attached: Arc::default(), sched: None };
         let params = |rpc: String| -> Value {
             let v: Value = serde_json::from_str(&rpc).unwrap();
             assert_eq!(v["type"], "guider_rpc");
@@ -717,32 +776,61 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("nothing for the browsers").unwrap()
     }
 
+    async fn sched_next(rx: &mut mpsc::UnboundedReceiver<Msg>) -> Input {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("nothing for the scheduler") {
+            Some(Msg::Engine(input)) => input,
+            _ => panic!("not an engine input"),
+        }
+    }
+
+    fn not_connected(id: &str) -> Input {
+        Input::GuiderReply { id: id.into(), result: None, error: Some(internal_error(NOT_CONNECTED)) }
+    }
+
     #[tokio::test]
     async fn the_link_routes_the_daemon_and_detaches_cleanly() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let hub = Hub::new();
         let mut browsers = hub.subscribe();
-        let link = GuiderLink::spawn(hub.clone(), format!("ws://{}", listener.local_addr().unwrap()));
+        let (sched, mut inbox) = SchedHandle::for_test();
+        let link = GuiderLink::spawn(hub.clone(), format!("ws://{}", listener.local_addr().unwrap()), Some(sched));
         let browser = link.slot();
+
+        // Before the handshake the daemon is away: the scheduler's call is
+        // answered at once.
+        link.call("s1".into(), "get_app_state".into(), json!([]));
+        assert_eq!(sched_next(&mut inbox).await, not_connected("s1"));
+
         let mut daemon = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
         assert_eq!(daemon_text(&mut daemon).await["payload"]["method"], "set_frame_filter");
 
-        // A browser's call reaches the daemon with its id wrapped.
+        // A browser's call reaches the daemon with its id wrapped, the
+        // scheduler's with its own.
         let call = r#"{"type":"guider_rpc","payload":{"method":"loop","id":1}}"#;
         browser.forward(call).unwrap();
         let sent = daemon_text(&mut daemon).await;
         assert_eq!(sent["payload"]["method"], "loop");
+        link.call("s2".into(), "guide".into(), json!({"recalibrate": false}));
+        let ours = daemon_text(&mut daemon).await;
+        assert_eq!(ours["type"], "guider_rpc");
+        assert_eq!(ours["payload"], json!({"id": "s2", "method": "guide", "params": {"recalibrate": false}}));
 
+        let state = json!({"type": "guider_state", "payload": {"attached": true, "app_state": "Looping"}});
+        let event = json!({"type": "guider_event", "payload": {"Event": "StartGuiding", "Timestamp": 1.0}});
         for m in [
             json!({"type": "guider_rpc_result", "payload": {"id": RELAY_RPC_ID, "result": 0}}),
             json!({"type": "guider_rpc_result", "payload": {"id": sent["payload"]["id"], "result": 0}}),
+            json!({"type": "guider_rpc_result", "payload": {"id": "s2", "error": {"code": 1, "message": "busy"}}}),
             json!({"type": "new_focus_state", "payload": {}}),
             json!({"type": "guider_settings", "payload": {"a": 1}}),
+            state.clone(),
+            event.clone(),
             json!({"type": "guider_frame", "payload": frame(&gray_jpeg(64, 16))}),
         ] {
             daemon.send(Message::Text(m.to_string())).await.unwrap();
         }
-        // The relay's own reply and the non-guider message stop at the relay.
+        // The relay's own reply, the scheduler's and the non-guider message
+        // stop at the relay.
         match browser_next(&mut browsers).await.as_ref() {
             Outbound::Reply { to, text } => {
                 assert_eq!(*to, browser.id());
@@ -751,12 +839,23 @@ mod tests {
             other => panic!("expected the reply, got {other:?}"),
         }
         assert!(matches!(browser_next(&mut browsers).await.as_ref(), Outbound::Text(t) if t.contains("guider_settings")));
+        assert!(matches!(browser_next(&mut browsers).await.as_ref(), Outbound::Text(t) if *t == state.to_string()));
+        assert!(matches!(browser_next(&mut browsers).await.as_ref(), Outbound::Text(t) if *t == event.to_string()));
         assert!(matches!(
             browser_next(&mut browsers).await.as_ref(),
             Outbound::Preview { kind: FrameKind::Guider, .. }
         ));
-        assert_eq!(hub.replay_snapshot().await.len(), 1);
+        let snap = hub.replay_snapshot().await.join(" ");
+        assert!(snap.contains("guider_settings") && snap.contains("guider_state"), "{snap}");
         assert!(hub.last_preview(FrameKind::Guider).await.is_some());
+        // The scheduler gets its reply, then the state and the event, in order.
+        assert_eq!(
+            sched_next(&mut inbox).await,
+            Input::GuiderReply { id: "s2".into(), result: None, error: Some(json!({"code": 1, "message": "busy"})) }
+        );
+        assert_eq!(sched_next(&mut inbox).await, Input::Guider(state.to_string()));
+        assert_eq!(sched_next(&mut inbox).await, Input::Guider(event.to_string()));
+        assert!(inbox.try_recv().is_err());
 
         // The daemon leaves: the relay answers its close, the browsers are
         // told, the guider replay goes and calls fail at once.
@@ -772,6 +871,11 @@ mod tests {
         assert!(snap[0].contains(r#""attached":false"#));
         assert!(hub.last_preview(FrameKind::Guider).await.is_none());
         assert!(browser.forward(call).is_err());
+        // The scheduler is told of the detach, and its calls fail at once.
+        let detached = json!({"type": "guider_state", "payload": {"attached": false}}).to_string();
+        assert_eq!(sched_next(&mut inbox).await, Input::Guider(detached));
+        link.call("s3".into(), "get_app_state".into(), json!([]));
+        assert_eq!(sched_next(&mut inbox).await, not_connected("s3"));
 
         // A change while the daemon is away goes out whole on the reconnect.
         browser.set_wanted(FrameWant { frames: true, profile: false, lite: false });

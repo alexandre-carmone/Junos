@@ -106,6 +106,9 @@ pub struct World {
     pub prop_seq:   u64,
     /// junos-guider's link, from `guider_state.attached`.
     pub guider:     bool,
+    /// junos-guider's PHD2 app state (`guider_state.app_state`: "Stopped",
+    /// "Looping", "Guiding", …); empty while detached or unknown.
+    pub guider_app: String,
 }
 
 impl World {
@@ -126,17 +129,21 @@ impl World {
     pub fn set_attached(&mut self, on: bool) {
         let site = self.site;
         let horizon = self.horizon.take();
-        let guider = self.guider;
-        *self = World { attached: on, site, horizon, guider, ..World::default() };
+        let (guider, guider_app) = (self.guider, std::mem::take(&mut self.guider_app));
+        *self = World { attached: on, site, horizon, guider, guider_app, ..World::default() };
     }
 
+    /// junos-guider text: a `guider_state` snapshot (the link's detach is a
+    /// synthetic `{attached:false}`); its events are not read yet.
     pub fn apply_guider(&mut self, text: &str) {
         if !text.contains("guider_state") {
             return;
         }
         let Ok(v) = serde_json::from_str::<Value>(text) else { return };
         if v["type"] == "guider_state" {
-            self.guider = v["payload"]["attached"].as_bool().unwrap_or(false);
+            let p = &v["payload"];
+            self.guider = p["attached"].as_bool().unwrap_or(false);
+            self.guider_app = if self.guider { p["app_state"].as_str().unwrap_or_default().to_string() } else { String::new() };
         }
     }
 
@@ -341,5 +348,18 @@ mod tests {
         w.set_attached(false);
         assert_eq!((w.capture.as_str(), w.site), ("", Some((48.8, 2.3))));
         assert!(w.horizon.as_ref().is_some_and(|h| h.blocks(45.0, 10.0) && !h.blocks(180.0, 10.0)));
+    }
+
+    #[test]
+    fn guider_state_gives_the_link_and_app_state() {
+        let mut w = World::default();
+        w.apply_guider(r#"{"type":"guider_state","payload":{"attached":true,"app_state":"Guiding","port":4400}}"#);
+        assert_eq!((w.guider, w.guider_app.as_str()), (true, "Guiding"));
+        // Events are not read; a KStars session change keeps the guider's.
+        w.apply_guider(r#"{"type":"guider_event","payload":{"Event":"GuidingStopped"}}"#);
+        w.set_attached(true);
+        assert_eq!((w.guider, w.guider_app.as_str()), (true, "Guiding"));
+        w.apply_guider(r#"{"type":"guider_state","payload":{"attached":false}}"#);
+        assert_eq!((w.guider, w.guider_app.as_str()), (false, ""));
     }
 }

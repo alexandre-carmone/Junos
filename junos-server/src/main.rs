@@ -92,8 +92,11 @@ async fn main() -> anyhow::Result<()> {
 
     let hub = Hub::new();
 
+    // The internal scheduler's inbox, which the guider link taps.
+    let (sched, sched_inbox) = sched::inbox();
+
     info!("junos-guider link → {}", config.guider_ws);
-    let guider = guider::GuiderLink::spawn(hub.clone(), config.guider_ws.clone());
+    let guider = guider::GuiderLink::spawn(hub.clone(), config.guider_ws.clone(), Some(sched.clone()));
 
     let guider_unit = config.guider_unit.clone().map(|name| apps::GuiderUnit { name, user: config.guider_user_unit });
     let app_manager = AppManager::new(hub.clone(), guider.clone(), &config.guider_ws, guider_unit);
@@ -103,7 +106,7 @@ async fn main() -> anyhow::Result<()> {
     stack.clone().spawn(hub.clone());
 
     // The internal scheduler; creates ~/.junos-scheduler/esq/.
-    let sched = sched::spawn(hub.clone(), sched::dir());
+    sched::spawn(hub.clone(), sched::dir(), guider.clone(), sched_inbox);
 
     let state = AppState {
         hub,
