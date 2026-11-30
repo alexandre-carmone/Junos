@@ -43,6 +43,10 @@ pub struct JobDraft {
     pub ra: RwSignal<String>,
     pub dec: RwSignal<String>,
     pub pa: RwSignal<String>,
+    /// The target's exact J2000 degrees, with the `ra` / `dec` text they
+    /// show as: kept while that text is untouched, since the fields hold
+    /// whole seconds and an edit of anything else must not move the target.
+    pub exact: RwSignal<Option<(String, String, f64, f64)>>,
     pub found: RwSignal<Option<Option<String>>>,
     pub frames: RwSignal<Vec<SeqFrame>>,
     pub fits_dir: RwSignal<String>,
@@ -80,6 +84,7 @@ impl JobDraft {
             ra: RwSignal::new(String::new()),
             dec: RwSignal::new(String::new()),
             pa: RwSignal::new(String::new()),
+            exact: RwSignal::new(None),
             found: RwSignal::new(None),
             frames: RwSignal::new(vec![SeqFrame::default()]),
             fits_dir: RwSignal::new(String::new()),
@@ -97,13 +102,12 @@ impl JobDraft {
         self.orig.set(None);
         self.job.set(Job { rig, ..Job::default() });
         self.light.set(true);
-        let (name, ra, dec) = match target {
-            Some((name, ra, dec)) => (name, hours_to_hms_string(ra / 15.0), degrees_to_dms_string(dec)),
+        let (name, exact) = match target {
+            Some((name, ra, dec)) => (name, Some((ra, dec))),
             None => Default::default(),
         };
         self.name.set(name);
-        self.ra.set(ra);
-        self.dec.set(dec);
+        self.set_target(exact);
         self.pa.set(String::new());
         self.found.set(None);
         self.frames.set(vec![SeqFrame::default()]);
@@ -119,14 +123,8 @@ impl JobDraft {
         self.job.set(job.clone());
         self.light.set(job.target.is_some());
         self.name.set(job.name.clone());
-        let (ra, dec, pa) = match &job.target {
-            Some(t) => (hours_to_hms_string(t.ra_h), degrees_to_dms_string(t.dec_deg),
-                        t.pa_deg.map(fmt_num).unwrap_or_default()),
-            None => Default::default(),
-        };
-        self.ra.set(ra);
-        self.dec.set(dec);
-        self.pa.set(pa);
+        self.set_target(job.target.as_ref().map(|t| (t.ra_h * 15.0, t.dec_deg)));
+        self.pa.set(job.target.as_ref().and_then(|t| t.pa_deg).map(fmt_num).unwrap_or_default());
         self.found.set(None);
         self.frames.set(job.frames.iter().map(|f| from_frame(f, camera)).collect());
         self.fits_dir.set(job.fits_dir.clone());
@@ -134,6 +132,24 @@ impl JobDraft {
         self.steps.set(job.steps.clone());
         self.steps_edited.set(true);
         self.id_edited.set(true);
+    }
+
+    /// Show the target (J2000 degrees), or none.
+    fn set_target(&self, target: Option<(f64, f64)>) {
+        let text = target.map(|(ra, dec)| (hours_to_hms_string(ra / 15.0), degrees_to_dms_string(dec), ra, dec));
+        self.ra.set(text.as_ref().map(|t| t.0.clone()).unwrap_or_default());
+        self.dec.set(text.as_ref().map(|t| t.1.clone()).unwrap_or_default());
+        self.exact.set(text);
+    }
+
+    /// The target as J2000 degrees: the exact one while its text is as
+    /// shown, else what the fields say.
+    fn target(&self) -> Option<(f64, f64)> {
+        let (ra, dec) = (self.ra.get(), self.dec.get());
+        match self.exact.get() {
+            Some((r, d, ra_deg, dec_deg)) if r == ra && d == dec => Some((ra_deg, dec_deg)),
+            _ => target_deg(&ra, &dec),
+        }
     }
 
     /// The id the job will be saved under.
@@ -153,7 +169,7 @@ impl JobDraft {
             return Err(tr.sched_err_name);
         }
         let target = if self.light.get() {
-            let (ra, dec) = target_deg(&self.ra.get(), &self.dec.get()).ok_or(tr.sched_err_ra)?;
+            let (ra, dec) = self.target().ok_or(tr.sched_err_ra)?;
             let pa = self.pa.with(|p| p.trim().parse::<f64>().ok());
             Some(Target { name: name.clone(), ra_h: ra / 15.0, dec_deg: dec, pa_deg: pa })
         } else {
@@ -298,7 +314,7 @@ pub fn JobEditorSheet(
     // Tonight's altitude, the minimum altitude and the horizon on it.
     let horizon = use_context::<crate::HorizonCtx>().map(|c| c.0);
     let chart = move || {
-        let (ra, dec) = target_deg(&d.ra.get(), &d.dec.get())?;
+        let (ra, dec) = d.target()?;
         let site = site.get();
         let (min_alt, use_mask) = d.job.with(|j| (j.constraints.min_alt, j.constraints.horizon));
         let mask = horizon.map(|h| h.get()).filter(|m| use_mask && m.is_active());
