@@ -125,6 +125,28 @@ impl SeqLimits {
         })
     }
 
+    /// The limits of a saved head, marked edited so the panel keeps them
+    /// rather than follow Ekos' settings.
+    pub fn from_esq_head(h: &EsqHead) -> Self {
+        Self {
+            refocus_every:      h.refocus_every_n.enabled,
+            refocus_every_min:  h.refocus_every_n.value.to_string(),
+            refocus_temp:       h.refocus_on_temperature_delta.enabled,
+            refocus_temp_delta: h.refocus_on_temperature_delta.value.to_string(),
+            refocus_flip:       h.refocus_on_meridian_flip,
+            hfr_check:          h.hfr_check.enabled,
+            hfr_algorithm:      h.hfr_check.algorithm,
+            hfr_threshold:      h.hfr_check.threshold,
+            hfr_frames:         h.hfr_check.frames,
+            hfr_deviation:      h.hfr_check.deviation,
+            guide_abort:        h.guide_deviation.enabled,
+            guide_abort_arcsec: h.guide_deviation.value.to_string(),
+            guide_start:        h.guide_start_deviation.enabled,
+            guide_start_arcsec: h.guide_start_deviation.value.to_string(),
+            edited:             true,
+        }
+    }
+
     /// The `.esq` head. A disabled limit with an unusable value is written
     /// with KStars' default.
     pub fn esq_head(&self) -> EsqHead {

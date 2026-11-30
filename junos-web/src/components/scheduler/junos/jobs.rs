@@ -47,6 +47,8 @@ pub fn JunosJobs(
     now: RwSignal<f64>,
     #[prop(into)] site: Signal<SiteSnapshot>,
     ctl: Ctl,
+    /// Open the job editor on the job at this index.
+    on_edit: Callback<usize>,
     lang: RwSignal<Lang>,
 ) -> impl IntoView {
     let tr = move || t(lang.get());
@@ -81,7 +83,7 @@ pub fn JunosJobs(
                     }
                     let n = list.len();
                     list.into_iter().enumerate()
-                        .map(|(i, job)| job_card(i, n, job, state, now, max_aborts, ctl, tr))
+                        .map(|(i, job)| job_card(i, n, job, state, now, max_aborts, ctl, on_edit, tr))
                         .collect::<Vec<_>>()
                         .into_any()
                 }}
@@ -99,6 +101,7 @@ fn job_card(
     now: RwSignal<f64>,
     max_aborts: Memo<u32>,
     ctl: Ctl,
+    on_edit: Callback<usize>,
     tr: &'static Translations,
 ) -> impl IntoView {
     let id = job.id.clone();
@@ -256,6 +259,8 @@ fn job_card(
                         on:click=move |_| move_by(-1)>"\u{2191}"</button>
                 <button class="btn-icon text-text-muted" title=tr.sched_q_move_down disabled={i + 1 >= n}
                         on:click=move |_| move_by(1)>"\u{2193}"</button>
+                <button class="btn-icon text-text-muted" title=tr.jsched_edit_job
+                        on:click=move |_| on_edit.run(i)>"\u{270e}"</button>
                 <span class="flex-1"></span>
                 <button class="btn btn-ghost btn--sm" title=tr.jsched_reset_hint
                         on:click=move |_| ctl.control("reset_job", Some(&id_reset))>{tr.jsched_reset_job}</button>

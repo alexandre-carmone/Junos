@@ -52,6 +52,9 @@ pub fn SequenceEditor(
     #[prop(into)] capture_settings: Signal<Value>,
     #[prop(into)] camera:       Signal<CameraSnapshot>,
     #[prop(into)] filter_wheel: Signal<FilterWheelSnapshot>,
+    /// Hide the panel / dust cap row: the Scheduler's Junos mode drives the
+    /// cap and panel itself.
+    #[prop(optional)] no_end: bool,
 ) -> impl IntoView {
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
     let tr = move || t(lang.get());
@@ -97,7 +100,7 @@ pub fn SequenceEditor(
             </For>
 
             // The panel and cap once the calibration frames are done.
-            <EndRow end=end frames=frames />
+            {(!no_end).then(|| view! { <EndRow end=end frames=frames /> })}
 
             // Refocus and guide limits — apply to the whole sequence.
             <LimitsPanel limits=limits capture_settings=capture_settings />

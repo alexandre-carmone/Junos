@@ -51,7 +51,7 @@ use crate::components::form::{sheet, CHIP, FOOTER};
 use crate::components::sky::persisted;
 use crate::components::tab_wheel_icons::tab_icon;
 use crate::i18n::{Lang, t};
-use crate::ws::{DeviceInfo, FileReply, IndiProperty, SendCmd};
+use crate::ws::{DeviceInfo, FileReply, IndiProperty, ProfileInfo, SendCmd};
 use crate::ws_helpers::send_cmd;
 use crate::{SchedulerPrefillCtx, Tab};
 use junos::JunosScheduler;
@@ -120,6 +120,9 @@ pub fn SchedulerTab(
     /// Suggestions for the queue editor's custom INDI steps.
     devices: RwSignal<Vec<DeviceInfo>>,
     indi_properties: RwSignal<HashMap<String, Vec<IndiProperty>>>,
+    /// KStars' equipment profiles and the running one: the Junos mode's rigs.
+    profiles: RwSignal<Vec<ProfileInfo>>,
+    #[prop(into)] running_profile: Signal<Option<String>>,
     #[prop(into)] send: SendCmd,
 ) -> impl IntoView {
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
@@ -163,13 +166,19 @@ pub fn SchedulerTab(
     }
 
     // ── Add-job form; the Sky's "Add to Scheduler" fills it and opens it ────
+    // (in the Junos mode, a new job in its editor).
     let form = AddJobForm::new();
+    let junos_prefill = RwSignal::new(None::<(String, f64, f64)>);
     let prefill_ctx = use_context::<SchedulerPrefillCtx>();
     Effect::new(move |_| {
         let Some(pctx) = prefill_ctx else { return };
         let Some((name, ra_deg, dec_deg)) = pctx.0.get() else { return };
-        form.set_target(name, ra_deg, dec_deg);
-        add_open.set(true);
+        if junos_mode() {
+            junos_prefill.set(Some((name, ra_deg, dec_deg)));
+        } else {
+            form.set_target(name, ra_deg, dec_deg);
+            add_open.set(true);
+        }
         pctx.0.set(None);  // consume
     });
 
@@ -228,7 +237,9 @@ pub fn SchedulerTab(
 
     view! {
         <Show when=junos_mode>
-            <JunosScheduler junos=junos kstars_status=status site=site mode=mode
+            <JunosScheduler junos=junos kstars_status=status site=site camera=camera filter_wheel=filter_wheel
+                            capture_settings=capture_settings profiles=profiles running_profile=running_profile
+                            devices=devices prefill=junos_prefill mode=mode
                             send=Arc::clone(&send_junos) lang=lang />
         </Show>
         // Kept mounted under the Junos mode: its forms live in local signals.

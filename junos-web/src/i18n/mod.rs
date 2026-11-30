@@ -450,6 +450,25 @@ translations! {
     jsched_issue_rig_duplicate, jsched_issue_no_capture, jsched_issue_needs_target, jsched_issue_no_frames,
     jsched_issue_frame_count, jsched_issue_frame_exposure, jsched_issue_sky_flat_alone,
     jsched_issue_sky_flat_adu, jsched_issue_after_guide, jsched_issue_open_cap_no_cap,
+    // Scheduler › Junos mode: job editor, steps and policies, rigs, settings
+    jsched_edit_job, jsched_job_light, jsched_job_name, jsched_job_id, jsched_rig, jsched_rigs,
+    jsched_settings, jsched_dark, jsched_dark_hint, jsched_start_after, jsched_end_before,
+    jsched_delete_confirm, jsched_steps_title, jsched_steps_defaults_hint, jsched_use_defaults, jsched_policy,
+    jsched_policy_default, jsched_policy_own, jsched_retries, jsched_retry_delay, jsched_backoff,
+    jsched_timeout, jsched_timeout_hint, jsched_recovery, jsched_recovery_hint, jsched_rec_none,
+    jsched_rec_add, jsched_rec_guide_recal, jsched_on_fail, jsched_fail_continue, jsched_fail_continue_hint,
+    jsched_fail_abort_job, jsched_fail_abort_job_hint, jsched_fail_park_wait, jsched_fail_park_wait_hint,
+    jsched_fail_stop, jsched_fail_stop_hint, jsched_on_guide_lost, jsched_on_guide_lost_hint, jsched_apply,
+    jsched_rows_title, jsched_row_temp, jsched_flat_panel, jsched_flat_wall, jsched_flat_sky,
+    jsched_flat_sky_hint, jsched_rig_new, jsched_rig_profile, jsched_rig_camera, jsched_rig_cap,
+    jsched_rig_shutter, jsched_rig_shutter_ask, jsched_rig_shutter_yes, jsched_rig_shutter_no,
+    jsched_rig_cooler_timeout, jsched_rig_guider, jsched_rig_guider_ekos, jsched_rig_guider_junos,
+    jsched_rig_guider_ekos_hint, jsched_rig_dither_every, jsched_rig_dither_px, jsched_rig_ra_only,
+    jsched_rig_settle_px, jsched_rig_settle_time, jsched_rig_settle_timeout, jsched_rig_in_use,
+    jsched_set_night, jsched_set_light_sun, jsched_set_dawn_sun, jsched_set_park_at_end, jsched_set_aborts,
+    jsched_set_max_aborts, jsched_set_max_consecutive, jsched_set_library, jsched_set_filler,
+    jsched_set_filler_hint, jsched_set_library_dir, jsched_set_darks, jsched_set_bias, jsched_set_max_age,
+    jsched_set_temp_tol,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────

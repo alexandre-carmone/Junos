@@ -3,34 +3,47 @@
 //! Same shell as the KStars mode: a header (mode pills · run state), a run
 //! bar (reason, links, sun), then the job cards beside the alerts and the
 //! log — one scrolling column on phones, jobs | alerts + log from `md` — and
-//! a pinned footer with the run's buttons.
+//! a pinned footer with Add job and the run's buttons. The job editor
+//! (`job_editor.rs`, its steps and their policies in `steps.rs`), the rigs
+//! (`rig.rs`) and the plan's settings (`settings.rs`) open as sheets.
 //!
 //! Inbound (stickies the relay replays): `junos_sched_plan {plan}`,
 //! `junos_sched_state`, `junos_sched_log {lines}`, plus `junos_sched_event`
 //! and `junos_sched_reply {req, ok, errors, rev}`.
 //! Outbound: `junos_sched_control {req, action, job?}` and
-//! `junos_sched_plan_save {req, base_rev, plan}` — a reorder or an enable
-//! toggle edits the whole plan, which the server echoes once saved.
+//! `junos_sched_plan_save {req, base_rev, plan}` — every edit (a job, a rig,
+//! the settings, a reorder) sends the whole plan, built from
+//! `junos_sched::model`, which the server echoes once saved.
 
 use leptos::prelude::*;
 use serde_json::{json, Value};
 
 use junos_sched::model::Plan;
 
-use crate::compat::{JunosSchedSignals, SiteSnapshot};
-use crate::components::form::FOOTER;
+use crate::compat::{CameraSnapshot, FilterWheelSnapshot, JunosSchedSignals, SiteSnapshot};
+use crate::components::form::{sheet, FOOTER};
 use crate::components::tab_wheel_icons::tab_icon;
-use crate::i18n::{t, Lang};
-use crate::ws::SendCmd;
+use crate::i18n::{t, Lang, Translations};
+use crate::ws::{DeviceInfo, ProfileInfo, SendCmd};
 use crate::ws_helpers::{sched_cmd, sched_reply};
 use crate::Tab;
 
 mod activity;
+mod frames;
+mod job_editor;
 mod jobs;
 mod labels;
+mod rig;
+mod rows;
+mod settings;
+mod steps;
 
 use activity::{JunosAlerts, JunosLog};
+use job_editor::{JobDraft, JobEditorSheet};
 use jobs::JunosJobs;
+use rig::RigSheet;
+use settings::PlanSettingsSheet;
+use steps::PolicySheet;
 use labels::{reply_error, run_active, run_label};
 
 /// Sends the scheduler's requests and remembers the last one, whose reply
@@ -48,9 +61,10 @@ impl Ctl {
         Self { send: StoredValue::new(send), junos, last: RwSignal::new(None) }
     }
 
-    fn request(&self, ty: &str, payload: Value) {
+    fn request(&self, ty: &str, payload: Value) -> String {
         let req = self.send.with_value(|s| sched_cmd(s, ty, payload));
-        self.last.set(Some(req));
+        self.last.set(Some(req.clone()));
+        req
     }
 
     /// `junos_sched_control {action, job?}`.
@@ -68,27 +82,65 @@ impl Ctl {
         self.request("junos_sched_control", json!({ "action": "ack", "id": id }));
     }
 
+    /// The plan as the server last sent it, tracked.
+    pub fn plan(&self) -> Plan {
+        self.junos.plan.with(parse_plan)
+    }
+
     /// The plan as the server last sent it; an empty one before that.
     pub fn plan_untracked(&self) -> Plan {
         self.junos.plan.with_untracked(parse_plan)
     }
 
-    /// `junos_sched_plan_save` from the plan's own `rev`.
-    pub fn save(&self, plan: &Plan) {
+    /// `junos_sched_plan_save` from the plan's own `rev`; returns the `req`.
+    pub fn save(&self, plan: &Plan) -> String {
         let value = serde_json::to_value(plan).unwrap_or(Value::Null);
-        self.request("junos_sched_plan_save", json!({ "base_rev": plan.rev, "plan": value }));
+        self.request("junos_sched_plan_save", json!({ "base_rev": plan.rev, "plan": value }))
     }
 
-    /// The last request's reply: `None` while none has come (or nothing was
-    /// sent), else `Ok` or the errors it gave.
-    fn outcome(&self) -> Option<Result<(), Vec<Value>>> {
-        let req = self.last.get()?;
-        let reply = sched_reply(self.junos.replies, &req)?;
+    /// The errors of `req`'s reply, once it has come and said no.
+    fn refusal(&self, req: &str, tr: &'static Translations) -> Option<String> {
+        let reply = sched_reply(self.junos.replies, req)?;
         if reply["ok"].as_bool() == Some(true) {
-            Some(Ok(()))
-        } else {
-            Some(Err(reply["errors"].as_array().cloned().unwrap_or_default()))
+            return None;
         }
+        let errors = reply["errors"].as_array().cloned().unwrap_or_default();
+        Some(if errors.is_empty() {
+            tr.jsched_refused.to_string()
+        } else {
+            errors.iter().map(|e| reply_error(tr, e)).collect::<Vec<_>>().join(" \u{00b7} ")
+        })
+    }
+}
+
+/// A sheet's save: its `req`, the reply's errors, and `on_ok` once the server
+/// took it.
+#[derive(Clone, Copy)]
+pub(super) struct Pending {
+    ctl: Ctl,
+    req: RwSignal<Option<String>>,
+}
+
+impl Pending {
+    pub fn new(ctl: Ctl, on_ok: Callback<()>) -> Self {
+        let req = RwSignal::new(None::<String>);
+        Effect::new(move |_| {
+            let Some(r) = req.get() else { return };
+            let ok = sched_reply(ctl.junos.replies, &r).is_some_and(|v| v["ok"].as_bool() == Some(true));
+            if ok {
+                req.set(None);
+                on_ok.run(());
+            }
+        });
+        Self { ctl, req }
+    }
+
+    pub fn track(&self, req: String) {
+        self.req.set(Some(req));
+    }
+
+    pub fn error(&self, tr: &'static Translations) -> Option<String> {
+        self.req.with(|r| r.as_deref().and_then(|r| self.ctl.refusal(r, tr)))
     }
 }
 
@@ -111,6 +163,18 @@ pub fn JunosScheduler(
     /// starting up, running, paused or shutting down (1–4).
     #[prop(into)] kstars_status: Signal<i64>,
     #[prop(into)] site: Signal<SiteSnapshot>,
+    #[prop(into)] camera: Signal<CameraSnapshot>,
+    #[prop(into)] filter_wheel: Signal<FilterWheelSnapshot>,
+    /// Ekos' Capture settings — a new job's limits start from them.
+    #[prop(into)] capture_settings: Signal<Value>,
+    /// KStars' equipment profiles (a rig's key) and the running one (a new
+    /// job's rig).
+    profiles: RwSignal<Vec<ProfileInfo>>,
+    #[prop(into)] running_profile: Signal<Option<String>>,
+    devices: RwSignal<Vec<DeviceInfo>>,
+    /// The Sky's "Add to Scheduler" (name, J2000 RA / Dec in degrees), which
+    /// opens a new job on that target.
+    prefill: RwSignal<Option<(String, f64, f64)>>,
     /// KStars | Junos.
     mode: RwSignal<String>,
     #[prop(into)] send: SendCmd,
@@ -118,6 +182,36 @@ pub fn JunosScheduler(
 ) -> impl IntoView {
     let tr = move || t(lang.get());
     let ctl = Ctl::new(send, junos);
+
+    // ── Sheets ──────────────────────────────────────────────────────────────
+    let draft = JobDraft::new();
+    let editor_open = RwSignal::new(false);
+    let rigs_open = RwSignal::new(false);
+    let settings_open = RwSignal::new(false);
+    let policy_open = RwSignal::new(None::<usize>);
+    // A new job runs on the running profile's rig, else the first one.
+    let new_job = move |target: Option<(String, f64, f64)>| {
+        let rigs = ctl.plan_untracked().rigs;
+        let running = running_profile.get_untracked();
+        let rig = rigs.iter().find(|r| Some(&r.profile) == running.as_ref()).or(rigs.first())
+            .map(|r| r.profile.clone()).unwrap_or_default();
+        draft.start_new(rig, target);
+        policy_open.set(None);
+        editor_open.set(true);
+    };
+    let on_edit = Callback::new(move |i: usize| {
+        if let Some(job) = ctl.plan_untracked().jobs.get(i) {
+            camera.with_untracked(|cam| draft.start_edit(job, cam));
+            policy_open.set(None);
+            editor_open.set(true);
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(target) = prefill.get() {
+            prefill.set(None);
+            new_job(Some(target));
+        }
+    });
 
     let plan = Memo::new(move |_| junos.plan.with(parse_plan));
     let run = Memo::new(move |_| junos.state.with(|s| s["run"].as_str().unwrap_or("idle").to_string()));
@@ -167,13 +261,10 @@ pub fn JunosScheduler(
     let latest = move || junos.log.with(|l| {
         l.as_array().and_then(|v| v.last()).and_then(|x| x["text"].as_str()).unwrap_or_default().to_string()
     });
+    // The last request's refusal, while no sheet shows its own.
     let outcome = move || {
-        let tr = tr();
-        match ctl.outcome() {
-            Some(Err(errors)) if errors.is_empty() => Some(tr.jsched_refused.to_string()),
-            Some(Err(errors)) => Some(errors.iter().map(|e| reply_error(tr, e)).collect::<Vec<_>>().join(" \u{00b7} ")),
-            _ => None,
-        }
+        let open = editor_open.get() || rigs_open.get() || settings_open.get();
+        ctl.last.get().filter(|_| !open).and_then(|req| ctl.refusal(&req, tr()))
     };
 
     view! {
@@ -187,6 +278,14 @@ pub fn JunosScheduler(
                 <span class=move || format!("{} ml-auto shrink-0", run_label(tr(), &run.get()).1)>
                     {move || run_label(tr(), &run.get()).0}
                 </span>
+                <button class="btn-icon shrink-0 text-text-muted" title=move || tr().jsched_rigs
+                        on:click=move |_| rigs_open.set(true)>
+                    <span class="inline-block w-5 h-5" inner_html=tab_icon(Tab::Devices)></span>
+                </button>
+                <button class="btn-icon shrink-0 text-text-muted" title=move || tr().sched_settings_btn
+                        on:click=move |_| settings_open.set(true)>
+                    <span class="inline-block w-5 h-5" inner_html=tab_icon(Tab::Profiles)></span>
+                </button>
             </div>
 
             // Run bar: why, the links the run needs, the sun.
@@ -205,7 +304,7 @@ pub fn JunosScheduler(
             <div class="flex-1 min-h-0 overflow-y-auto [overscroll-behavior:contain] flex flex-col gap-3 p-3 \
                         md:pl-4 md:pr-6 md:overflow-hidden md:grid md:grid-cols-[minmax(0,1fr)_320px] \
                         lg:grid-cols-[minmax(0,1fr)_400px] md:grid-rows-[minmax(0,1fr)]">
-                <JunosJobs plan=plan state=junos.state now=now site=site ctl=ctl lang=lang />
+                <JunosJobs plan=plan state=junos.state now=now site=site ctl=ctl on_edit=on_edit lang=lang />
                 <div class="flex flex-col gap-3 md:min-h-0">
                     <JunosAlerts state=junos.state ctl=ctl lang=lang />
                     <JunosLog log=junos.log lang=lang />
@@ -223,6 +322,9 @@ pub fn JunosScheduler(
                         <span class="max-md:hidden flex-1 min-w-0 truncate font-mono text-xs text-text-muted">{latest}</span>
                     }.into_any(),
                 }}
+                <button class="btn btn-ghost h-11 px-4 max-md:flex-1" on:click=move |_| new_job(None)>
+                    {move || format!("+ {}", tr().sched_add_job_btn)}
+                </button>
                 {move || {
                     let tr = tr();
                     let r = run.get();
@@ -257,6 +359,35 @@ pub fn JunosScheduler(
             <Show when=move || kstars_busy() && !run_active(&run.get())>
                 <div class="shrink-0 px-3 pb-2 md:pl-4 md:pr-6 text-xs text-state-warn">{move || tr().jsched_kstars_busy}</div>
             </Show>
+
+            // Later sheets sit over earlier ones: the rigs and a step's policy
+            // open from the job editor.
+            <Show when=move || editor_open.get()>
+                {sheet(move || if draft.orig.with(Option::is_some) { tr().jsched_edit_job } else { tr().sched_add_job_btn },
+                       move || editor_open.set(false), view! {
+                    <JobEditorSheet draft=draft ctl=ctl site=site camera=camera filter_wheel=filter_wheel
+                                    capture_settings=capture_settings policy_open=policy_open
+                                    on_rigs=Callback::new(move |()| rigs_open.set(true))
+                                    on_close=Callback::new(move |()| editor_open.set(false)) lang=lang />
+                })}
+            </Show>
+            <Show when=move || rigs_open.get()>
+                {sheet(move || tr().jsched_rigs, move || rigs_open.set(false), view! {
+                    <RigSheet ctl=ctl profiles=profiles devices=devices
+                              on_close=Callback::new(move |()| rigs_open.set(false)) lang=lang />
+                })}
+            </Show>
+            <Show when=move || settings_open.get()>
+                {sheet(move || tr().jsched_settings, move || settings_open.set(false), view! {
+                    <PlanSettingsSheet ctl=ctl on_close=Callback::new(move |()| settings_open.set(false)) lang=lang />
+                })}
+            </Show>
+            {move || policy_open.get().filter(|_| editor_open.get()).map(|idx| {
+                sheet(move || tr().jsched_policy, move || policy_open.set(None), view! {
+                    <PolicySheet steps=draft.steps edited=draft.steps_edited idx=idx
+                                 on_close=Callback::new(move |()| policy_open.set(None)) lang=lang />
+                })
+            })}
         </div>
     }
 }

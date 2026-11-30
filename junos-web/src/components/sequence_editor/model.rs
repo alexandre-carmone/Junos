@@ -5,6 +5,8 @@
 //! ("1.", "") never gets reformatted under the user's cursor. The typed
 //! accessors below are the single place that decides what is usable.
 
+use junos_sched::model::FlatSource;
+
 /// How a Light row dithers — `<GuideDitherPerJob>` (sequencejob.cpp). The
 /// Guide module's "Enable dithering" stays the master switch either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,6 +48,11 @@ pub struct SeqFrame {
     /// Light rows only — KStars dithers nothing else (`checkDithering`).
     pub dither:       Dither,
     pub dither_every: String,
+    /// The Scheduler's Junos mode only (the `.esq` callers leave them): the
+    /// cooler target in °C, empty for none, and where a flat's light comes
+    /// from.
+    pub temp:        String,
+    pub flat_source: FlatSource,
 }
 
 impl Default for SeqFrame {
@@ -69,6 +76,8 @@ impl Default for SeqFrame {
             flat_tolerance: "1000".into(),
             dither:       Dither::Guide,
             dither_every: "3".into(),
+            temp:         String::new(),
+            flat_source:  FlatSource::Panel,
         }
     }
 }

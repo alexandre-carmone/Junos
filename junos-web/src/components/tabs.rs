@@ -180,7 +180,8 @@ pub fn TabContent(
             <div class="absolute inset-0 z-[40] md:right-[var(--tab-strip-w)]">
                 <SchedulerTab scheduler=scheduler_snapshot site=site camera=camera filter_wheel=filter_wheel
                               capture_settings=store.capture_settings online=store.online file_reply=store.file_reply
-                              junos=junos_sched
+                              junos=junos_sched profiles=store.profiles
+                              running_profile=Signal::derive(move || store.running_profile.get().or_else(|| store.selected_profile.get()))
                               options=store.options devices=store.devices
                               indi_properties=store.indi_properties send=Arc::clone(&send_scheduler) />
             </div>
