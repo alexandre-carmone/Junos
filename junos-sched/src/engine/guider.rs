@@ -30,7 +30,7 @@ use super::persist::{ErrInfo, JobStatus, LogLevel};
 use super::steps::{Cx, Fail, Res, EXPECT_STOP_MS};
 use super::world::{Ev, World};
 use super::{Engine, Out};
-use crate::model::{Guider, Job, Rig, Settle, StepKind};
+use crate::model::{FrameKind, Guider, Job, Rig, Settle, StepKind};
 
 /// `set_connected` may take this long (the INDI gear).
 const CONNECT_MS: i64 = 180_000;
@@ -230,6 +230,189 @@ impl JunosGuideRun {
             Phase::Connecting { .. } => ("guider_connecting", String::new()),
             Phase::Stopping { .. } => ("guider_stopping", String::new()),
             Phase::Calling { .. } | Phase::Settling => ("guide", w.guider_app.clone()),
+        }
+    }
+}
+
+// ── Capture with junos-guider ─────────────────────────────────────────
+
+/// Not guiding this long during a light batch is a lost guiding.
+const NOT_GUIDING_MS: i64 = 30_000;
+/// Past the settle timeout, a dither's `SettleDone` may take this long.
+const DITHER_MARGIN_MS: i64 = 30_000;
+/// Dithers failing in a row before guiding starts again.
+const DITHER_FAILS: u8 = 3;
+
+enum CapPhase {
+    Idle,
+    /// `dither` sent; `accepted` once it answered `0`.
+    Dither { id: String, accepted: bool, until: i64 },
+    /// Guiding again, inline.
+    Reguide(JunosGuideRun),
+}
+
+/// What a Capture step of a job guided by junos-guider adds (capture.rs):
+/// Ekos neither dithers nor watches the guiding there, so it is done here.
+/// - Between light batches, `dither {amount, raOnly, settle}` and its
+///   `SettleDone`; a failed dither is a warning, three in a row start
+///   guiding again inline.
+/// - During a light batch, guiding lost — an unexpected `GuidingStopped`,
+///   or not guiding (`StarLost`, an app state other than Guiding) for 30 s
+///   — fails the batch `guide_lost`, which runs the policy's
+///   `on_guide_lost` before the retry, as with Ekos.
+/// - A meridian flip (Ekos' own, unguided): status 4 (running) stops
+///   junos-guider, 5 (completed) stops Capture, guides again and reloads
+///   the frames left.
+pub struct JunosCap {
+    phase:        CapPhase,
+    fails:        u8,
+    lost_since:   Option<i64>,
+    flip_stopped: bool,
+}
+
+impl JunosCap {
+    pub fn new(cx: &Cx) -> Option<JunosCap> {
+        junos_guided(cx.job, cx.rig).then_some(JunosCap { phase: CapPhase::Idle, fails: 0, lost_since: None, flip_stopped: false })
+    }
+
+    /// A light batch is over: dither when the next batch is a light one
+    /// too; `true` when it does (`on` until done).
+    pub fn between(&mut self, cx: &mut Cx) -> bool {
+        self.lost_since = None;
+        let frames = &cx.job.frames;
+        let next_light = (0..frames.len())
+            .find(|&i| cx.prog.done.get(i).copied().unwrap_or(0) < frames[i].count)
+            .is_some_and(|i| frames[i].kind == FrameKind::Light);
+        let Some(Guider::Junos { pixels, ra_only, settle, .. }) = cx.rig.map(|r| r.guider.clone()) else { return false };
+        if !next_light {
+            return false;
+        }
+        let id = cx.rpc("dither", json!({"amount": pixels, "raOnly": ra_only, "settle": settle_json(&settle)}));
+        let until = cx.now + settle.timeout as i64 * 1000 + DITHER_MARGIN_MS;
+        self.phase = CapPhase::Dither { id, accepted: false, until };
+        true
+    }
+
+    fn reguide(&mut self, cx: &mut Cx) {
+        self.fails = 0;
+        self.lost_since = None;
+        self.phase = CapPhase::Reguide(JunosGuideRun::start(cx, false));
+    }
+
+    fn dither_failed(&mut self, cx: &mut Cx, why: &str) -> Res {
+        self.fails += 1;
+        cx.note(LogLevel::Warn, "dither_failed", format!("dither failed ({}/{DITHER_FAILS}): {why}", self.fails));
+        if self.fails >= DITHER_FAILS {
+            cx.note(LogLevel::Warn, "reguide", "dithers keep failing: guiding again");
+            self.reguide(cx);
+            return Res::Pending;
+        }
+        self.phase = CapPhase::Idle;
+        Res::Done
+    }
+
+    /// Between batches; `Done` when the next batch may load.
+    pub fn on(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
+        match &mut self.phase {
+            CapPhase::Idle => Res::Done,
+            CapPhase::Dither { id, accepted, until } => {
+                match reply_to(ev, id) {
+                    Some(Ok(_)) => *accepted = true,
+                    Some(Err((_, m))) => return self.dither_failed(cx, &m),
+                    None => {}
+                }
+                match ev {
+                    Some(Ev::GuiderEvent { name, payload }) if *accepted && name == "SettleDone" => {
+                        if payload["Status"].as_i64() == Some(0) {
+                            self.fails = 0;
+                            self.phase = CapPhase::Idle;
+                            return Res::Done;
+                        }
+                        let e = payload["Error"].as_str().unwrap_or("settling failed").to_string();
+                        self.dither_failed(cx, &e)
+                    }
+                    _ if cx.now >= *until => self.dither_failed(cx, "no SettleDone"),
+                    _ => Res::Pending,
+                }
+            }
+            CapPhase::Reguide(run) => match run.on(cx, ev) {
+                Res::Done => {
+                    self.phase = CapPhase::Idle;
+                    self.lost_since = None;
+                    Res::Done
+                }
+                Res::Fail(f) => {
+                    run.abandon(cx);
+                    Fail::step("guide_lost", format!("guiding again failed: {}", f.text))
+                }
+                r => r,
+            },
+        }
+    }
+
+    /// During a light batch: `Some` once the guiding is lost.
+    pub fn watch(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Option<Res> {
+        if cx.world.flipping() {
+            self.lost_since = None;
+            return None;
+        }
+        match ev {
+            Some(Ev::GuiderEvent { name, .. }) => match name.as_str() {
+                "GuidingStopped" if !cx.expected("guider") => {
+                    return Some(Fail::step("guide_lost", "junos-guider stopped guiding"));
+                }
+                "StarLost" => {
+                    self.lost_since.get_or_insert(cx.now);
+                }
+                "GuideStep" => self.lost_since = None,
+                _ => {}
+            },
+            Some(Ev::GuiderState) if cx.world.guider_app == "Guiding" => self.lost_since = None,
+            _ => {}
+        }
+        if cx.world.guider_app != "Guiding" {
+            self.lost_since.get_or_insert(cx.now);
+        }
+        self.lost_since
+            .filter(|t| cx.now - t >= NOT_GUIDING_MS)
+            .map(|_| Fail::step("guide_lost", "junos-guider lost its guiding for 30 s"))
+    }
+
+    /// A meridian flip: `true` when Capture must stop and wait for `on`
+    /// (guiding again after the flip).
+    pub fn flip(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> bool {
+        match ev {
+            Some(Ev::Flip(4)) if !self.flip_stopped => {
+                self.flip_stopped = true;
+                if guider_busy(cx.world) {
+                    cx.note(LogLevel::Info, "flip_guider", "meridian flip: junos-guider stopped");
+                    cx.stop_guider();
+                }
+                false
+            }
+            Some(Ev::Flip(5)) if self.flip_stopped => {
+                self.flip_stopped = false;
+                if cx.world.capture_busy() {
+                    cx.stop("capture", "capture_stop");
+                }
+                cx.note(LogLevel::Info, "flip_reguide", "meridian flip over: guiding again before the frames left");
+                self.reguide(cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn abandon(&self, cx: &mut Cx) {
+        if let CapPhase::Reguide(run) = &self.phase {
+            run.abandon(cx);
+        }
+    }
+
+    pub fn detail(&self) -> &'static str {
+        match self.phase {
+            CapPhase::Reguide(_) => "capture_reguiding",
+            _ => "capture_dithering",
         }
     }
 }

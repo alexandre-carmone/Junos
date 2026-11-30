@@ -262,10 +262,11 @@ impl StepRun {
     /// leaving): stop what it left running, as the engine's own stop.
     pub fn abandon(&self, cx: &mut Cx) {
         match self {
-            StepRun::Capture(_) => {
+            StepRun::Capture(c) => {
                 if cx.world.capture_busy() && !cx.expected("capture") {
                     cx.stop("capture", "capture_stop");
                 }
+                c.abandon_guider(cx);
             }
             StepRun::Track(t) => t.abandon(cx),
             StepRun::Align(a) => a.abandon(cx),

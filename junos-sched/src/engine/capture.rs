@@ -19,9 +19,14 @@
 //!   `Aborted` within 10 s of one, either way round, fails `guide_lost`,
 //!   which runs the policy's `on_guide_lost` before the retry.
 //! - A failed meridian flip (`meridianFlipStatus` 6) fails the batch.
+//!
+//! A job guided by junos-guider dithers between its light batches, watches
+//! the guiding during them and guides again after a flip (`JunosCap`,
+//! guider.rs).
 
 use serde_json::json;
 
+use super::guider::JunosCap;
 use super::steps::{Accept, Cx, Fail, Res};
 use super::world::{Ev, World};
 use super::Out;
@@ -49,6 +54,8 @@ enum Phase {
     Running,
     /// Capture aborted at `at`: waiting for a guide abort to explain it.
     Aborted { at: i64 },
+    /// junos-guider between batches: a dither, or guiding again.
+    Guider,
     Finished,
 }
 
@@ -77,6 +84,8 @@ pub struct CaptureRun {
     last_progress: i64,
     temp_since:    Option<i64>,
     idle_at:       Option<i64>,
+    /// The job guides with junos-guider.
+    junos:         Option<JunosCap>,
 }
 
 impl CaptureRun {
@@ -93,6 +102,7 @@ impl CaptureRun {
             last_progress: cx.now,
             temp_since:    None,
             idle_at:       None,
+            junos:         JunosCap::new(cx),
         };
         run.next(cx);
         run
@@ -178,6 +188,11 @@ impl CaptureRun {
         self.count(cx, self.planned);
         *cx.good_batch = true;
         cx.note(LogLevel::Info, "batch_done", format!("row {}: {} frames", self.row + 1, cx.prog.done[self.row]));
+        let light = cx.job.frames[self.row].kind == FrameKind::Light;
+        if light && self.junos.as_mut().is_some_and(|j| j.between(cx)) {
+            self.phase = Phase::Guider;
+            return Res::Pending;
+        }
         self.next(cx)
     }
 
@@ -204,8 +219,16 @@ impl CaptureRun {
         if matches!(ev, Some(Ev::Flip(6))) && !matches!(self.phase, Phase::Finished) {
             return Fail::step("flip_failed", "the meridian flip failed");
         }
+        if !matches!(self.phase, Phase::Finished) && self.junos.as_mut().is_some_and(|j| j.flip(cx, ev)) {
+            self.phase = Phase::Guider;
+            return Res::Pending;
+        }
         match &mut self.phase {
             Phase::Finished => Res::Done,
+            Phase::Guider => match self.junos.as_mut().map_or(Res::Done, |j| j.on(cx, ev)) {
+                Res::Done => self.next(cx),
+                r => r,
+            },
             Phase::Aborted { at } => {
                 if cx.guide_lost.is_some_and(|t| t >= *at - GUIDE_LOST_MS) {
                     Self::guide_lost()
@@ -259,6 +282,11 @@ impl CaptureRun {
     }
 
     fn on_running(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
+        if cx.job.frames[self.row].kind == FrameKind::Light {
+            if let Some(r) = self.junos.as_mut().and_then(|j| j.watch(cx, ev)) {
+                return r;
+            }
+        }
         match ev {
             Some(Ev::CaptureProgress) => {
                 if let Some(n) = cx.world.seqv {
@@ -328,8 +356,16 @@ impl CaptureRun {
             Phase::Starting(_) => "capture_starting",
             Phase::Running => return ("capture", world.capture.clone()),
             Phase::Aborted { .. } => "capture_aborted",
+            Phase::Guider => self.junos.as_ref().map_or("capture_dithering", |j| j.detail()),
             Phase::Finished => "done",
         };
         (code, String::new())
+    }
+
+    /// The step is left: stop a guide started between batches.
+    pub fn abandon_guider(&self, cx: &mut Cx) {
+        if let Some(j) = &self.junos {
+            j.abandon(cx);
+        }
     }
 }

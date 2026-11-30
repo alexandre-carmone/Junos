@@ -1,9 +1,10 @@
 //! Guiding with junos-guider directly against a scripted daemon: the Guide
-//! step's calls, replies and events.
+//! step's calls, replies and events, and the Capture step's dithers, lost
+//! guiding and meridian flips.
 
 use serde_json::{json, Value};
 
-use super::tests::{count_of, job, plan, H};
+use super::tests::{count_of, job, plan, types, H};
 use super::*;
 use crate::model::{Frame, FrameKind, Guider, Settle, Step, Target};
 
@@ -226,4 +227,150 @@ fn a_slew_stops_junos_guider_not_ekos() {
     }).collect();
     assert!(ks.contains(&"mount_goto_rade".to_string()) && !ks.contains(&"guide_stop".to_string()), "{ks:?}");
     assert!(outs.iter().any(|o| matches!(o, Out::GuiderRpc { method, .. } if method == "stop_capture")));
+}
+
+// ── Capture with junos-guider ──────────────────────────────────────────
+
+impl H {
+    fn meridian(&mut self, n: i64) {
+        self.ks("new_mount_state", json!({"meridianFlipStatus": n}));
+    }
+    /// Shoot the batch loaded since the last take to its end.
+    fn shoot(&mut self) -> u32 {
+        let n = count_of(&self.run_batch());
+        for i in 1..=n {
+            self.seqv(i, n);
+        }
+        self.capture("Complete");
+        n
+    }
+}
+
+/// Guiding settled, the job's Capture step on.
+fn guided(p: Plan) -> H {
+    let mut h = running(p);
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    assert_eq!(h.step_kind(), "capture");
+    h
+}
+
+#[test]
+fn light_batches_of_dither_every_with_a_dither_between() {
+    let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 2));
+    assert_eq!(h.shoot(), 2);
+    let (id, params) = h.call("dither");
+    assert_eq!(params, json!({"amount": 4.0, "raOnly": true, "settle": {"pixels": 1.5, "time": 10, "timeout": 60}}));
+    assert_eq!(h.state()["active"]["detail"], "capture_dithering");
+    h.gok(&id);
+    h.gev("GuidingDithered", json!({"dx": 1.0, "dy": 2.0}));
+    h.settled();
+    assert_eq!(h.shoot(), 2);
+    let (id, _) = h.call("dither");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.shoot(), 1);
+    // Nothing left: no dither after the last batch.
+    assert_eq!(job(&h)["status"], "done");
+    assert!(h.calls().iter().all(|c| c.1 != "dither"));
+}
+
+#[test]
+fn three_failed_dithers_in_a_row_guide_again() {
+    let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 6, 1));
+    h.shoot();
+    let (id, _) = h.call("dither");
+    h.gok(&id);
+    h.gev("SettleDone", json!({"Status": 1, "Error": "timed-out waiting for guider to settle"}));
+    assert!(h.has_log("dither_failed"));
+    // A warning only: the next batch loads.
+    h.shoot();
+    let (id, _) = h.call("dither");
+    h.gerr(&id, 1, "Dither error");
+    h.shoot();
+    let (id, _) = h.call("dither");
+    h.gok(&id);
+    // No SettleDone within settle.timeout + 30 s.
+    h.advance(90);
+    let (id, params) = h.call("guide");
+    assert_eq!(params["recalibrate"], false);
+    assert!(h.has_log("reguide"));
+    assert_eq!(h.state()["active"]["detail"], "capture_reguiding");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.shoot(), 1);
+    // The streak starts over.
+    let (id, _) = h.call("dither");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(job(&h)["done"], json!([4]));
+}
+
+#[test]
+fn guiding_lost_mid_batch_stops_capture_guides_again_and_resumes() {
+    let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5));
+    h.run_batch();
+    h.seqv(1, 5);
+    h.seqv(2, 5);
+    h.gev("GuidingStopped", json!({}));
+    assert!(h.has_log("guide_lost"));
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    assert_eq!(h.state()["active"]["attempt"], 2);
+    h.capture("Idle");
+    h.advance(5);
+    // on_guide_lost: Guide, then the frames left.
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(count_of(&h.run_batch()), 3);
+    assert_eq!(job(&h)["done"], json!([2]));
+
+    // Not guiding for 30 s (a lost star, LostLock) is lost too; a guide
+    // step in time is not.
+    let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5));
+    h.run_batch();
+    h.gev("StarLost", json!({"Status": -1}));
+    h.advance(20);
+    h.gev("GuideStep", json!({"dx": 0.1}));
+    h.advance(20);
+    assert!(!h.has_log("guide_lost"));
+    h.gev("StarLost", json!({"Status": -1}));
+    h.gstate("LostLock");
+    h.advance(29);
+    assert!(!h.has_log("guide_lost"));
+    h.advance(1);
+    assert!(h.has_log("guide_lost"));
+}
+
+#[test]
+fn a_meridian_flip_stops_the_guider_then_guides_again() {
+    let mut h = guided(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5));
+    h.run_batch();
+    h.seqv(1, 5);
+    h.meridian(1);
+    h.meridian(4);
+    let (id, _) = h.call("stop_capture");
+    h.gok(&id);
+    // Our own stop: no loss.
+    h.gev("GuidingStopped", json!({}));
+    h.gstate("Stopped");
+    h.advance(60);
+    assert!(!h.has_log("guide_lost"));
+    h.seqv(2, 5);
+    h.meridian(5);
+    let outs = h.take();
+    assert!(outs.iter().any(|o| matches!(o, Out::Ks(t) if t.contains("capture_stop"))));
+    let id = outs.iter().find_map(|o| match o {
+        Out::GuiderRpc { id, method, .. } if method == "guide" => Some(id.clone()),
+        _ => None,
+    }).expect("guiding again");
+    h.capture("Idle");
+    h.meridian(0);
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    assert_eq!(count_of(&h.run_batch()), 3);
+    assert_eq!(job(&h)["done"], json!([2]));
 }
