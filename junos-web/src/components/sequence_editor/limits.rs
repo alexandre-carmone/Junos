@@ -11,6 +11,7 @@
 //!
 //! Like `SeqFrame`, edited values are kept as typed; `is_valid` decides.
 
+use junos_sched::esq::{EsqHead, HfrCheck, Limit};
 use serde_json::Value;
 
 use crate::i18n::Translations;
@@ -124,27 +125,23 @@ impl SeqLimits {
         })
     }
 
-    /// The `.esq` head, one element per line. A disabled limit with an
-    /// unusable value is written with KStars' default.
-    pub fn esq_xml(&self) -> String {
-        let flag = |on: bool| if on { "true" } else { "false" };
-        let every = self.refocus_every_n().unwrap_or(60);
-        let delta = self.temp_delta().unwrap_or(1.0);
-        let abort = self.guide_abort_value().unwrap_or(2.0);
-        let start = self.guide_start_value().unwrap_or(2.0);
-        format!(
-            "<GuideDeviation enabled='{}'>{abort}</GuideDeviation>\n\
-             <GuideStartDeviation enabled='{}'>{start}</GuideStartDeviation>\n\
-             <HFRCheck enabled='{}'><HFRDeviation>{}</HFRDeviation>\
-             <HFRCheckAlgorithm>{}</HFRCheckAlgorithm><HFRCheckThreshold>{}</HFRCheckThreshold>\
-             <HFRCheckFrames>{}</HFRCheckFrames></HFRCheck>\n\
-             <RefocusOnTemperatureDelta enabled='{}'>{delta}</RefocusOnTemperatureDelta>\n\
-             <RefocusEveryN enabled='{}'>{every}</RefocusEveryN>\n\
-             <RefocusOnMeridianFlip enabled='{}'/>\n",
-            flag(self.guide_abort), flag(self.guide_start),
-            flag(self.hfr_check), self.hfr_deviation, self.hfr_algorithm, self.hfr_threshold, self.hfr_frames,
-            flag(self.refocus_temp), flag(self.refocus_every), flag(self.refocus_flip),
-        )
+    /// The `.esq` head. A disabled limit with an unusable value is written
+    /// with KStars' default.
+    pub fn esq_head(&self) -> EsqHead {
+        EsqHead {
+            guide_deviation: Limit { enabled: self.guide_abort, value: self.guide_abort_value().unwrap_or(2.0) },
+            guide_start_deviation: Limit { enabled: self.guide_start, value: self.guide_start_value().unwrap_or(2.0) },
+            hfr_check: HfrCheck {
+                enabled:   self.hfr_check,
+                deviation: self.hfr_deviation,
+                algorithm: self.hfr_algorithm,
+                threshold: self.hfr_threshold,
+                frames:    self.hfr_frames,
+            },
+            refocus_on_temperature_delta: Limit { enabled: self.refocus_temp, value: self.temp_delta().unwrap_or(1.0) },
+            refocus_every_n: Limit { enabled: self.refocus_every, value: self.refocus_every_n().unwrap_or(60) },
+            refocus_on_meridian_flip: self.refocus_flip,
+        }
     }
 
     /// The enabled limits, short: "Every 60 min", "ΔT 1 °C", "Guide < 2″"…

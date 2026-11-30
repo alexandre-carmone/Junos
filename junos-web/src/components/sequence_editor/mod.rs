@@ -3,7 +3,8 @@
 //!
 //! - `model.rs`  — the `SeqFrame` row and its validation / duration helpers.
 //! - `limits.rs` — `SeqLimits`, the sequence-wide refocus / guide limits.
-//! - `esq.rs`    — `build_esq_xml`, the ESQ serializer callers feed to KStars.
+//! - `esq.rs`    — `build_esq_xml`, the ESQ serializer callers feed to KStars
+//!   (an adapter over `junos_sched::esq`).
 //! - `card.rs`   — `JobCard`, one collapsible card per row.
 //! - `limits_panel.rs` — the "Focus & guiding" section editing `SeqLimits`.
 //! - `cover.rs`  — `SeqEnd`: the panel / dust cap after the last frame.

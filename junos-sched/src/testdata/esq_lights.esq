@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SequenceQueue version='2.1'>
+<GuideDeviation enabled='true'>1.5</GuideDeviation>
+<GuideStartDeviation enabled='false'>2</GuideStartDeviation>
+<HFRCheck enabled='true'><HFRDeviation>1.25</HFRDeviation><HFRCheckAlgorithm>2</HFRCheckAlgorithm><HFRCheckThreshold>12.5</HFRCheckThreshold><HFRCheckFrames>3</HFRCheckFrames></HFRCheck>
+<RefocusOnTemperatureDelta enabled='true'>0.5</RefocusOnTemperatureDelta>
+<RefocusEveryN enabled='true'>45</RefocusEveryN>
+<RefocusOnMeridianFlip enabled='true'/>
+<Job>
+<Exposure>300</Exposure>
+<Encoding>FITS</Encoding>
+<Binning><X>2</X><Y>2</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Filter>Ha</Filter>
+<Type>Light</Type>
+<Count>12</Count>
+<Delay>0</Delay>
+<TargetName>M81 &amp; M82</TargetName>
+<GuideDitherPerJob>3</GuideDitherPerJob>
+<FITSDirectory>/data/A&amp;B</FITSDirectory>
+<PlaceholderFormat>/%t/%t_%F_%T_%e_%D</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties>
+<PropertyVector name='CCD_GAIN'><OneElement name='GAIN'>100</OneElement></PropertyVector>
+<PropertyVector name='CCD_OFFSET'><OneElement name='OFFSET'>20</OneElement></PropertyVector>
+<PropertyVector name='CCD_CONTROLS'><OneElement name='Gain'>100</OneElement><OneElement name='Offset'>20</OneElement></PropertyVector>
+</Properties>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+<Job>
+<Exposure>180.5</Exposure>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Filter>OIII</Filter>
+<Type>Light</Type>
+<Count>6</Count>
+<Delay>5</Delay>
+<TargetName>M81 &amp; M82</TargetName>
+<GuideDitherPerJob>-1</GuideDitherPerJob>
+<FITSDirectory>/data/A&amp;B</FITSDirectory>
+<PlaceholderFormat>/%t/%t_%F_%T_%e_%D</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties/>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+<Job>
+<Exposure>0.25</Exposure>
+<Format>Mono</Format>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Type>Light</Type>
+<Count>3</Count>
+<Delay>0</Delay>
+<TargetName>M81 &amp; M82</TargetName>
+<PostJobScript>/q/junos_panel_off.sh</PostJobScript>
+<GuideDitherPerJob>0</GuideDitherPerJob>
+<FITSDirectory>/data/A&amp;B</FITSDirectory>
+<PlaceholderFormat>/%t/%t_%F_%T_%e_%D</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties>
+<PropertyVector name='CCD_GAIN'><OneElement name='GAIN'>139.5</OneElement></PropertyVector>
+<PropertyVector name='CCD_CONTROLS'><OneElement name='Gain'>139.5</OneElement></PropertyVector>
+</Properties>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+</SequenceQueue>

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<SequenceQueue version='2.1'>
+<GuideDeviation enabled='false'>2</GuideDeviation>
+<GuideStartDeviation enabled='false'>2</GuideStartDeviation>
+<HFRCheck enabled='false'><HFRDeviation>0.5</HFRDeviation><HFRCheckAlgorithm>0</HFRCheckAlgorithm><HFRCheckThreshold>10</HFRCheckThreshold><HFRCheckFrames>1</HFRCheckFrames></HFRCheck>
+<RefocusOnTemperatureDelta enabled='false'>1</RefocusOnTemperatureDelta>
+<RefocusEveryN enabled='false'>60</RefocusEveryN>
+<RefocusOnMeridianFlip enabled='false'/>
+<Job>
+<Exposure>1.5</Exposure>
+<Format>Raw 16</Format>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Filter>L</Filter>
+<Type>Flat</Type>
+<Count>20</Count>
+<Delay>0</Delay>
+<GuideDitherPerJob>0</GuideDitherPerJob>
+<FITSDirectory>/home/u/caps/NGC_7000</FITSDirectory>
+<PlaceholderFormat>/%T/%F/%T_%F_%e</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties/>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>ADU</Type><Value>25000</Value><Tolerance>1000</Tolerance></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+<Job>
+<Exposure>0.5</Exposure>
+<Format>Raw 16</Format>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Filter>OIII</Filter>
+<Type>Flat</Type>
+<Count>15</Count>
+<Delay>0</Delay>
+<GuideDitherPerJob>0</GuideDitherPerJob>
+<FITSDirectory>/home/u/caps/NGC_7000</FITSDirectory>
+<PlaceholderFormat>/%T/%F/%T_%F_%e</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties>
+<PropertyVector name='CCD_GAIN'><OneElement name='GAIN'>100</OneElement></PropertyVector>
+<PropertyVector name='CCD_OFFSET'><OneElement name='OFFSET'>20</OneElement></PropertyVector>
+<PropertyVector name='CCD_CONTROLS'><OneElement name='Gain'>100</OneElement><OneElement name='Offset'>20</OneElement></PropertyVector>
+</Properties>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+<Job>
+<Exposure>300</Exposure>
+<Format>Raw 16</Format>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Type>Dark</Type>
+<Count>20</Count>
+<Delay>0</Delay>
+<GuideDitherPerJob>0</GuideDitherPerJob>
+<FITSDirectory>/home/u/caps/NGC_7000</FITSDirectory>
+<PlaceholderFormat>/%T/%F/%T_%F_%e</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<ISOIndex>1</ISOIndex>
+<Properties>
+<PropertyVector name='CCD_GAIN'><OneElement name='GAIN'>139</OneElement></PropertyVector>
+<PropertyVector name='CCD_CONTROLS'><OneElement name='Gain'>139</OneElement></PropertyVector>
+</Properties>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+<Job>
+<Exposure>0</Exposure>
+<Format>Raw 16</Format>
+<Encoding>FITS</Encoding>
+<Binning><X>1</X><Y>1</Y></Binning>
+<Frame><X>0</X><Y>0</Y><W>0</W><H>0</H></Frame>
+<Type>Bias</Type>
+<Count>50</Count>
+<Delay>3</Delay>
+<PostJobScript>/q/a&lt;b&gt;.sh</PostJobScript>
+<GuideDitherPerJob>0</GuideDitherPerJob>
+<FITSDirectory>/home/u/caps/NGC_7000</FITSDirectory>
+<PlaceholderFormat>/%T/%F/%T_%F_%e</PlaceholderFormat>
+<PlaceholderSuffix>4</PlaceholderSuffix>
+<UploadMode>0</UploadMode>
+<Properties>
+<PropertyVector name='CCD_OFFSET'><OneElement name='OFFSET'>10</OneElement></PropertyVector>
+<PropertyVector name='CCD_CONTROLS'><OneElement name='Offset'>10</OneElement></PropertyVector>
+</Properties>
+<Calibration><FlatSource><Type>Manual</Type></FlatSource><FlatDuration><Type>Manual</Type></FlatDuration><PreMountPark>false</PreMountPark><PreDomePark>false</PreDomePark></Calibration>
+</Job>
+</SequenceQueue>
