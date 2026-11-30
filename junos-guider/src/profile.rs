@@ -80,6 +80,13 @@ pub const PROFILE_HEADER: &str = "PHD Profile 1";
 /// First line of a settings export (`SaveAll`).
 pub const CONFIG_HEADER: &str = "PHD Config 1";
 
+/// Deliberate addition: the settings a first start begins from, when there
+/// is no config file yet, instead of PHD2's defaults — PHD2's own export
+/// (`phd2 -s`, 2026-11-30) of the observatory's rig: "My Equipment" (Xena
+/// 585M, OnStep, 520 mm, PPEC on RA, its calibration) and "simu". Replace
+/// the file to change them; `--reset` still gives PHD2's defaults.
+pub const BUNDLED_CONFIG: &str = include_str!("../defaults/phd2-config.txt");
+
 /// PHD2's configuration: the global keys and every profile.
 pub struct ProfileStore {
     path: PathBuf,
@@ -619,13 +626,17 @@ impl ProfileStore {
     /// file's. The selected profile stays as it was. True when the file
     /// cannot be read or its first line is wrong.
     pub fn restore_all_file(&mut self, path: &Path) -> bool {
-        let shown = path.display();
         // wxMBConvUTF8 reads past bad bytes; a lossy decode comes closest.
         let Ok(bytes) = fs::read(path) else {
-            self.debug(format!("Cannot open file '{shown}'"));
+            self.debug(format!("Cannot open file '{}'", path.display()));
             return true;
         };
-        let text = String::from_utf8_lossy(&bytes);
+        self.restore_all(&String::from_utf8_lossy(&bytes), &path.display().to_string())
+    }
+
+    /// [`restore_all_file`](Self::restore_all_file) from the file's text;
+    /// `shown` names it in the debug log. True when its first line is wrong.
+    pub fn restore_all(&mut self, text: &str, shown: &str) -> bool {
         let mut lines = text.split(['\r', '\n']);
         if lines.next() != Some(CONFIG_HEADER) {
             self.debug(format!("invalid config file '{shown}'"));
@@ -1468,6 +1479,18 @@ mod tests {
         fs::write(d.join("bad.txt"), "PHD Profile 1\n").unwrap();
         assert!(t.restore_all_file(&d.join("bad.txt")));
         assert_eq!(t.save_all(), golden);
+    }
+
+    #[test]
+    fn bundled_config_loads() {
+        let mut s = ProfileStore::open(&dir("bundled"), 1).unwrap();
+        assert!(!s.restore_all(BUNDLED_CONFIG, "bundled settings"));
+        s.initialize_profile();
+        assert_eq!(s.profile_names(), ["My Equipment", "simu"]);
+        assert_eq!(s.current_profile(), "My Equipment");
+        assert_eq!(s.profile().get_f64("/frame/focalLength", 0.0), 520.0);
+        assert_eq!(s.profile().get_str("/indi/INDImount", ""), "LX200 OnStep");
+        assert_eq!(s.global().get_i32("/ServerMode", 0), 1);
     }
 
     #[test]

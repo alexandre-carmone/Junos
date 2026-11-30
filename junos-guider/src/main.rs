@@ -9,7 +9,7 @@ use junos_guider::daemon::files::{self, DiskFiles};
 use junos_guider::daemon::{Daemon, DaemonOptions};
 use junos_guider::engine::EngineConfig;
 use junos_guider::engine::calibration::ProfileAccess;
-use junos_guider::profile::ProfileStore;
+use junos_guider::profile::{BUNDLED_CONFIG, ProfileStore};
 use junos_guider::server::{EventServer, ServerOptions};
 
 /// Exit code when the instance is already running: the service units list
@@ -45,7 +45,13 @@ fn main() {
             None
         }
     };
+    let first_start = !ProfileStore::file_path(&dir, cfg.instance).exists();
     let mut store = open_store(&dir, cfg.instance);
+    // Deliberate addition: a first start begins from the bundled settings
+    // rather than PHD2's defaults (profile.rs `BUNDLED_CONFIG`).
+    if first_start && !store.restore_all(BUNDLED_CONFIG, "bundled settings") {
+        tracing::info!("no config yet: starting from the bundled settings");
+    }
     // PHD2's -s and -l (phd.cpp:534-555) run first and exit, -s winning
     // when both are given. A save leaves the config file as it was: PHD2
     // exits before it would write it back.

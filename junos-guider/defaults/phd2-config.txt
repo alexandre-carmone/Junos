@@ -1,0 +1,192 @@
+PHD Config 1
+/graph/DecColor	1	#FF0000
+/graph/height	1	4
+/graph/maxHeight	1	16
+/graph/maxLength	1	400
+/graph/minHeight	1	1
+/graph/minLength	1	50
+/graph/RAColor	1	#6464FF
+/profile/1/auto_exp/exposure_max	1	5000
+/profile/1/auto_exp/exposure_min	1	1000
+/profile/1/auto_exp/target_snr	1	6
+/profile/1/camera/AutoLoadDarks	1	1
+/profile/1/camera/AutoLoadDefectMap	1	1
+/profile/1/camera/binning	1	3
+/profile/1/camera/LastMenuChoice	1	INDI Camera [PlayerOne CCD Xena 585M]
+/profile/1/camera/pixelsize	1	2.9
+/profile/1/camera/SaturationADU	1	65535
+/profile/1/camera/SaturationByADU	1	1
+/profile/1/camera/TimeoutMs	1	15000
+/profile/1/camera/UseSubframes	1	0
+/profile/1/frame/var_delay/enabled	1	0
+/profile/1/frame/var_delay/long_delay	1	10000
+/profile/1/frame/var_delay/short_delay	1	1000
+/profile/1/frame/focalLength	1	520
+/profile/1/frame/timeLapse	1	0
+/profile/1/guider/multistar/enabled	1	1
+/profile/1/guider/onestar/MassChangeThreshold	1	0.5
+/profile/1/guider/onestar/MassChangeThresholdEnabled	1	1
+/profile/1/guider/onestar/SearchRegion	1	20
+/profile/1/guider/onestar/TolerateJumpsEnabled	1	0
+/profile/1/guider/onestar/TolerateJumpsThreshold	1	4
+/profile/1/guider/AutoSelDownsample	1	0
+/profile/1/guider/FastRecenter	1	1
+/profile/1/guider/ScaleImage	1	1
+/profile/1/guider/StarMaxHFD	1	10
+/profile/1/guider/StarMinHFD	1	1
+/profile/1/guider/StarMinSNR	1	6
+/profile/1/ImageLogger/ErrorThreshPx	1	4
+/profile/1/ImageLogger/ErrorThreshRel	1	4
+/profile/1/ImageLogger/LogAutoSelectFrames	1	0
+/profile/1/ImageLogger/LogFramesDropped	1	0
+/profile/1/ImageLogger/LogFramesOverThreshPx	1	0
+/profile/1/ImageLogger/LogFramesOverThreshRel	1	0
+/profile/1/ImageLogger/LoggingEnabled	1	0
+/profile/1/indi/INDIcam	1	PlayerOne CCD Xena 585M
+/profile/1/indi/INDIcam_ccd	1	0
+/profile/1/indi/INDIcam_forceexposure	1	0
+/profile/1/indi/INDIcam_forcevideo	1	0
+/profile/1/indi/INDIhost	1	localhost
+/profile/1/indi/INDImount	1	LX200 OnStep
+/profile/1/indi/INDIport	1	7624
+/profile/1/overlay/slit/angle	1	0
+/profile/1/overlay/slit/center.x	1	376
+/profile/1/overlay/slit/center.y	1	290
+/profile/1/overlay/slit/height	1	100
+/profile/1/overlay/slit/width	1	8
+/profile/1/rotator/LastMenuChoice	1	None
+/profile/1/scope/calibration/binning	1	3
+/profile/1/scope/calibration/dec_guide_rate	1	0.00415542
+/profile/1/scope/calibration/dec_step_count	1	23
+/profile/1/scope/calibration/dec_steps	1	{0.0 0.0}, {0.8 -0.3}, {1.9 -0.2}, {3.4 -0.5}, {4.9 -0.6}, {5.8 -0.8}, {7.3 -0.9}, {8.1 -1.0}, {9.1 -0.9}, {10.2 -1.1}, {11.5 -1.1}, {12.6 -1.3}, {13.8 -1.3}, {15.0 -1.7}, {16.1 -1.7}, {17.1 -2.0}, {18.1 -2.0}, {19.2 -2.0}, {20.1 -2.3}, {21.2 -2.4}, {22.2 -2.4}, {23.7 -2.5}, {24.8 -2.6}, {25.9 -2.8}, {25.9 -2.8}, {16.9 -2.3}, {5.7 -1.3}, {2.0 -1.0}
+/profile/1/scope/calibration/decGuideParity	1	1
+/profile/1/scope/calibration/declination	1	1.06485
+/profile/1/scope/calibration/focal_length	1	520
+/profile/1/scope/calibration/image_scale	1	3.45097
+/profile/1/scope/calibration/last_issue	1	0
+/profile/1/scope/calibration/orig_binning	1	3
+/profile/1/scope/calibration/orig_pierside	1	0
+/profile/1/scope/calibration/orig_timestamp	1	sam. 28 nov. 2026 00:58:26
+/profile/1/scope/calibration/ortho_error	1	0
+/profile/1/scope/calibration/pierSide	1	0
+/profile/1/scope/calibration/ra_guide_rate	1	0.00415542
+/profile/1/scope/calibration/ra_step_count	1	44
+/profile/1/scope/calibration/ra_steps	1	{0.0 0.0}, {-0.3 -0.5}, {-0.4 -1.1}, {-0.3 -1.8}, {-0.4 -2.4}, {-0.7 -3.0}, {-1.0 -3.3}, {-0.4 -4.0}, {-0.7 -4.5}, {-0.9 -5.3}, {-1.1 -5.7}, {-1.2 -6.2}, {-1.1 -6.7}, {-1.5 -7.4}, {-1.3 -7.8}, {-1.4 -8.2}, {-1.3 -8.9}, {-1.7 -9.5}, {-1.8 -10.1}, {-1.7 -10.6}, {-1.9 -11.1}, {-1.9 -12.0}, {-1.9 -12.5}, {-2.1 -13.0}, {-2.2 -13.8}, {-2.4 -14.3}, {-2.3 -14.7}, {-2.5 -15.5}, {-2.5 -16.0}, {-2.5 -16.4}, {-2.8 -17.1}, {-2.7 -17.8}, {-2.8 -18.2}, {-2.9 -19.1}, {-3.1 -19.6}, {-3.2 -20.2}, {-3.2 -20.7}, {-3.2 -21.0}, {-3.1 -21.7}, {-3.4 -22.0}, {-3.6 -22.7}, {-3.5 -23.0}, {-3.9 -24.1}, {-3.9 -24.5}, {-3.9 -25.0}, {-3.9 -25.0}, {-3.4 -19.5}, {-2.5 -14.1}, {-2.0 -8.8}, {-1.1 -3.3}, {-1.1 -1.1}
+/profile/1/scope/calibration/raGuideParity	1	1
+/profile/1/scope/calibration/rotatorAngle	1	-888
+/profile/1/scope/calibration/timestamp	1	sam. 28 nov. 2026 00:58:26
+/profile/1/scope/calibration/xAngle	1	-1.72612
+/profile/1/scope/calibration/xRate	1	0.0022994
+/profile/1/scope/calibration/yAngle	1	2.98627
+/profile/1/scope/calibration/yRate	1	0.00452463
+/profile/1/scope/GuideAlgorithm/X/Hysteresis/aggression	1	0.8
+/profile/1/scope/GuideAlgorithm/X/Hysteresis/hysteresis	1	0.1
+/profile/1/scope/GuideAlgorithm/X/Hysteresis/minMove	1	0.2
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_compute_period	1	0
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_control_gain	1	0.7
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_length_scale_per_kern	1	10
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_length_scale_se0_kern	1	700
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_length_scale_se1_kern	1	25
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_min_move	1	0.2
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_period_lengths_inference	1	2
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_period_lengths_period_estimation	1	2
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_period_per_kern	1	430
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_points_approximation	1	100
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_prediction_gain	1	1
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_sigvar_per_kern	1	20
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_sigvar_se0_kern	1	20
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/gp_sigvar_se1_kern	1	10
+/profile/1/scope/GuideAlgorithm/X/Predictive PEC/noreset_max_pct_period	1	0
+/profile/1/scope/GuideAlgorithm/Y/ResistSwitch/aggression	1	1
+/profile/1/scope/GuideAlgorithm/Y/ResistSwitch/fastSwitch	1	1
+/profile/1/scope/GuideAlgorithm/Y/ResistSwitch/minMove	1	0.2
+/profile/1/scope/AssumeOrthogonal	1	1
+/profile/1/scope/BacklashCompEnabled	1	0
+/profile/1/scope/CalFlipRequiresDecFlip	1	1
+/profile/1/scope/CalibrationDistance	1	25
+/profile/1/scope/CalibrationDuration	1	250
+/profile/1/scope/DecBacklashCeiling	1	20
+/profile/1/scope/DecBacklashFloor	1	20
+/profile/1/scope/DecBacklashPulse	1	20
+/profile/1/scope/DecGuideMode	1	1
+/profile/1/scope/LastAuxMenuChoice	1	None
+/profile/1/scope/LastMenuChoice	1	INDI Mount [LX200 OnStep]
+/profile/1/scope/MaxDecDuration	1	2500
+/profile/1/scope/MaxRaDuration	1	2500
+/profile/1/scope/StopGuidingWhenSlewing	1	1
+/profile/1/scope/UseDecComp	1	1
+/profile/1/scope/XGuideAlgorithm	1	5
+/profile/1/scope/YGuideAlgorithm	1	4
+/profile/1/stepguider/LastMenuChoice	1	None
+/profile/1/AlreadyAskedCalibAutoload	1	1
+/profile/1/AutoLoadCalibration	1	0
+/profile/1/BeepForLostStar	1	0
+/profile/1/DitherMode	1	1
+/profile/1/DitherRaOnly	1	0
+/profile/1/DitherScaleFactor	1	1
+/profile/1/ExposureDurationMs	1	500
+/profile/1/Gamma	1	34
+/profile/1/name	1	My Equipment
+/profile/1/NoiseReductionMethod	1	2
+/profile/2/auto_exp/exposure_max	1	5000
+/profile/2/auto_exp/exposure_min	1	1000
+/profile/2/auto_exp/target_snr	1	6
+/profile/2/camera/LastMenuChoice	1	INDI Camera
+/profile/2/frame/var_delay/enabled	1	0
+/profile/2/frame/var_delay/long_delay	1	10000
+/profile/2/frame/var_delay/short_delay	1	1000
+/profile/2/frame/focalLength	1	0
+/profile/2/frame/timeLapse	1	0
+/profile/2/guider/multistar/enabled	1	0
+/profile/2/guider/onestar/MassChangeThreshold	1	0.5
+/profile/2/guider/onestar/MassChangeThresholdEnabled	1	1
+/profile/2/guider/onestar/SearchRegion	1	15
+/profile/2/guider/onestar/TolerateJumpsEnabled	1	0
+/profile/2/guider/onestar/TolerateJumpsThreshold	1	4
+/profile/2/guider/AutoSelDownsample	1	0
+/profile/2/guider/FastRecenter	1	1
+/profile/2/guider/ScaleImage	1	1
+/profile/2/guider/StarMaxHFD	1	20
+/profile/2/guider/StarMinHFD	1	1.5
+/profile/2/guider/StarMinSNR	1	6
+/profile/2/overlay/slit/angle	1	0
+/profile/2/overlay/slit/center.x	1	376
+/profile/2/overlay/slit/center.y	1	290
+/profile/2/overlay/slit/height	1	100
+/profile/2/overlay/slit/width	1	8
+/profile/2/rotator/LastMenuChoice	1	None
+/profile/2/scope/GuideAlgorithm/X/Hysteresis/aggression	1	0.7
+/profile/2/scope/GuideAlgorithm/X/Hysteresis/hysteresis	1	0.1
+/profile/2/scope/GuideAlgorithm/X/Hysteresis/minMove	1	0.2
+/profile/2/scope/GuideAlgorithm/Y/ResistSwitch/aggression	1	1
+/profile/2/scope/GuideAlgorithm/Y/ResistSwitch/fastSwitch	1	1
+/profile/2/scope/GuideAlgorithm/Y/ResistSwitch/minMove	1	0.2
+/profile/2/scope/AssumeOrthogonal	1	0
+/profile/2/scope/CalFlipRequiresDecFlip	1	0
+/profile/2/scope/CalibrationDistance	1	25
+/profile/2/scope/CalibrationDuration	1	750
+/profile/2/scope/DecGuideMode	1	1
+/profile/2/scope/LastAuxMenuChoice	1	None
+/profile/2/scope/LastMenuChoice	1	INDI Mount
+/profile/2/scope/MaxDecDuration	1	2500
+/profile/2/scope/MaxRaDuration	1	2500
+/profile/2/scope/StopGuidingWhenSlewing	1	0
+/profile/2/scope/UseDecComp	1	1
+/profile/2/scope/XGuideAlgorithm	1	1
+/profile/2/scope/YGuideAlgorithm	1	4
+/profile/2/stepguider/LastMenuChoice	1	None
+/profile/2/DitherMode	1	0
+/profile/2/DitherRaOnly	1	0
+/profile/2/DitherScaleFactor	1	1
+/profile/2/ExposureDurationMs	1	1000
+/profile/2/name	1	simu
+/profile/2/NoiseReductionMethod	1	0
+/Update/enabled	1	0
+/Update/series	1	0
+/ConfigVersion	1	2001
+/currentProfile	1	1
+/geometry	1	1;1920;1008;0;0
+/LoggingMode	1	1
+/perspective	1	layout2|name=MainToolBar;caption=Main tool bar;state=2106108;dir=3;layer=10;row=0;pos=0;prop=100000;bestw=582;besth=42;minw=-1;minh=-1;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|name=Guider;caption=Guider;state=256;dir=5;layer=0;row=0;pos=0;prop=100000;bestw=640;besth=512;minw=640;minh=512;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|name=GraphLog;caption=History;state=2099196;dir=3;layer=0;row=0;pos=0;prop=100000;bestw=542;besth=287;minw=-1;minh=240;maxw=-1;maxh=-1;floatx=863;floaty=725;floatw=550;floath=311|name=Stats;caption=Guide Stats;state=2099198;dir=4;layer=0;row=0;pos=0;prop=100000;bestw=270;besth=496;minw=-1;minh=-1;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|name=AOPosition;caption=AO Position;state=2099198;dir=4;layer=0;row=0;pos=0;prop=100000;bestw=293;besth=207;minw=-1;minh=-1;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|name=Profile;caption=Star Profile;state=2099198;dir=4;layer=0;row=0;pos=0;prop=100000;bestw=20;besth=20;minw=-1;minh=-1;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|name=Target;caption=Target;state=2099198;dir=4;layer=0;row=0;pos=0;prop=100000;bestw=387;besth=207;minw=-1;minh=-1;maxw=-1;maxh=-1;floatx=-1;floaty=-1;floatw=-1;floath=-1|dock_size(3,10,0)=44|dock_size(5,0,0)=642|dock_size(3,0,0)=308|
+/ServerMode	1	1
+/wxLanguage	1	0
