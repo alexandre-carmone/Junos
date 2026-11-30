@@ -108,6 +108,50 @@ fn enum_options_for(key: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Ekos' focus mask: three radio buttons in `opsfocussettings.ui`. KStars
+/// only uses one in Full field mode, and picking Subframe resets it to none
+/// (`Focus::toggleSubframe`).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FocusMask { None, Ring, Mosaic }
+
+const MASK_KEYS: [(FocusMask, &str); 3] = [
+    (FocusMask::None, "focusNoMaskRB"),
+    (FocusMask::Ring, "focusRingMaskRB"),
+    (FocusMask::Mosaic, "focusMosaicMaskRB"),
+];
+
+/// The mask the settings echo shows checked; `None` before the echo.
+pub(super) fn current_mask(settings: &serde_json::Value) -> Option<FocusMask> {
+    MASK_KEYS.iter().find(|(_, k)| settings[*k].as_bool() == Some(true)).map(|(m, _)| *m)
+}
+
+/// Selects a mask in one `focus_set_all_settings`. A radio only applies when
+/// `true` (focus.cpp:8391), but every key sent is also written to `Options`,
+/// so the other two go as `false` to keep the saved choice consistent. Ring
+/// and Mosaic turn Full field on, without which KStars ignores the mask.
+/// `setAllSettings` re-reads the mask before it returns, so a command sent
+/// right after already sees it.
+pub(super) fn send_focus_mask(send: &SendCmd, mask: FocusMask) {
+    let mut map = serde_json::Map::new();
+    for (m, key) in MASK_KEYS {
+        map.insert(key.to_string(), serde_json::Value::Bool(m == mask));
+    }
+    if mask != FocusMask::None {
+        map.insert("focusUseFullField".to_string(), serde_json::Value::Bool(true));
+    }
+    send_cmd(send, "focus_set_all_settings", serde_json::Value::Object(map));
+}
+
+/// The parameters each mask uses (KStars greys out the others).
+const RING_SETTINGS: &[(&str, fn(&Translations) -> &'static str)] = &[
+    ("focusFullFieldInnerRadius", |t| t.focus_param_ring_inner),
+    ("focusFullFieldOuterRadius", |t| t.focus_param_ring_outer),
+];
+const MOSAIC_SETTINGS: &[(&str, fn(&Translations) -> &'static str)] = &[
+    ("focusMosaicTileWidth", |t| t.focus_param_mosaic_tile),
+    ("focusMosaicSpace",     |t| t.focus_param_mosaic_space),
+];
+
 /// The `focus_get_all_settings` keys the settings sheet shows, in order, with
 /// their label. Other keys are ignored.
 const SETTINGS: &[(&str, fn(&Translations) -> &'static str)] = &[
@@ -980,6 +1024,22 @@ pub fn FocusTab(
                                 s.get(key).map(|v| setting_row(key, label(tr), v.clone(), opts, send.clone()))
                             })
                             .collect());
+                        // The mask, after Full field (the last row), and the
+                        // parameters of the one picked.
+                        let mut rows = rows;
+                        if let Some(mask) = settings.with(current_mask) {
+                            rows.push(mask_row(mask, tr, send.clone()));
+                            let params = match mask {
+                                FocusMask::Ring => RING_SETTINGS,
+                                FocusMask::Mosaic => MOSAIC_SETTINGS,
+                                FocusMask::None => &[],
+                            };
+                            settings.with(|s| for &(key, label) in params {
+                                if let Some(v) = s.get(key) {
+                                    rows.push(setting_row(key, label(tr), v.clone(), None, send.clone()));
+                                }
+                            });
+                        }
                         if rows.is_empty() {
                             view! {
                                 <div class="text-text-faint py-2">{tr.focus_settings_not_loaded}</div>
@@ -1010,6 +1070,33 @@ fn stat_tile(
             </span>
         </div>
     }
+}
+
+/// The mask picker: one `<select>` over the three radio buttons.
+fn mask_row(current: FocusMask, tr: &'static Translations, send: SendCmd) -> AnyView {
+    const INPUT: &str = "input input--sm font-mono w-[150px] shrink-0 max-md:h-9";
+    let label = |m: FocusMask| match m {
+        FocusMask::None => tr.focus_mask_none,
+        FocusMask::Ring => tr.focus_mask_ring,
+        FocusMask::Mosaic => tr.focus_mask_mosaic,
+    };
+    let options = MASK_KEYS
+        .iter()
+        .map(|&(m, key)| view! { <option value=key selected={m == current}>{label(m)}</option> })
+        .collect::<Vec<_>>();
+    view! {
+        <label class="flex items-center justify-between gap-3 min-h-[40px]">
+            <span class="min-w-0 truncate text-text-blue">{tr.focus_param_mask}</span>
+            <select class=INPUT on:change=move |ev| {
+                let key = event_target_value(&ev);
+                if let Some(&(m, _)) = MASK_KEYS.iter().find(|(_, k)| *k == key) {
+                    send_focus_mask(&send, m);
+                }
+            }>
+                {options}
+            </select>
+        </label>
+    }.into_any()
 }
 
 /// One settings row: label left, control right. The control follows the

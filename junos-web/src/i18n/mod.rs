@@ -186,6 +186,8 @@ translations! {
     files_prev, files_next, files_render_failed, files_section_file, focus_param_exposure, focus_param_binning, focus_param_iso, focus_param_iterations,
     focus_param_max_step, focus_param_max_travel, focus_param_initial_step, focus_param_auto_star,
     focus_param_suspend_guiding, focus_param_use_full_field,
+    focus_param_mask, focus_mask_none, focus_mask_ring, focus_mask_mosaic,
+    focus_param_ring_inner, focus_param_ring_outer, focus_param_mosaic_tile, focus_param_mosaic_space,
     mount_solve_section, mount_solve_capture, mount_solve_stop, mount_solve_load_fits,
     mount_solve_params, mount_solve_status, mount_solve_pa, mount_solve_pixscale,
     mount_solve_solved_at, mount_solve_no_solution, mount_solve_params_capture,
