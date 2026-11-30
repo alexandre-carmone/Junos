@@ -1,0 +1,268 @@
+//! What the engine knows of KStars and junos-guider: the raw Ekos Live text
+//! folded into module states, and the events the steps react to.
+//!
+//! One KStars message is one `World::apply`; it returns what changed as
+//! [`Ev`]s, which the engine hands to the active step. Statuses are kept as
+//! KStars' English text (`get_states` and the module signals send the
+//! untranslated one; the mount's first word is what counts, CLAUDE.md
+//! pitfall 28).
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+/// The message types the engine reads; anything else is skipped before
+/// parsing (`World::wants`).
+const TYPES: &[&str] = &[
+    "new_connection_state",
+    "new_capture_state",
+    "new_mount_state",
+    "new_guide_state",
+    "new_focus_state",
+    "new_align_state",
+    "new_scheduler_state",
+    "capture_load_sequence_file",
+    "dialog_get_info",
+    "device_property_get",
+    "astro_get_location",
+    "get_profiles",
+];
+
+/// What one KStars message changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ev {
+    /// `connected` / `online` may have changed.
+    Connection,
+    /// A `new_capture_state {status}`.
+    Capture(String),
+    /// A `{seqv, seqr}` frame count.
+    CaptureProgress,
+    /// An `{expv, expr}` exposure countdown.
+    Exposure,
+    /// The `capture_load_sequence_file {result, path}` reply.
+    LoadReply { result: bool, path: String },
+    /// A `new_mount_state {status}`.
+    Mount(String),
+    /// A `new_mount_state` with coordinates or a flip status.
+    MountOther,
+    /// A guide / focus / align status (kept for M2's steps).
+    Module,
+    /// `dialog_get_info`: a KStars message box, or `{}` when it closes.
+    Dialog(Value),
+    /// A `device_property_get` reply or push.
+    Prop { device: String, name: String },
+    Profiles,
+    Scheduler,
+    Site,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct World {
+    pub attached:   bool,
+    pub online:     bool,
+    /// `new_capture_state.status`; empty until KStars says.
+    pub capture:    String,
+    pub seqv:       Option<u32>,
+    pub seqr:       Option<u32>,
+    pub expv:       Option<f64>,
+    pub expr:       Option<f64>,
+    /// `new_mount_state.status`, raw.
+    pub mount:      String,
+    /// J2000 position, degrees.
+    pub ra0:        Option<f64>,
+    pub de0:        Option<f64>,
+    /// `meridianFlipStatus`: 0 none … 4 running, 5 completed, 6 error.
+    pub flip:       i64,
+    pub guide:      String,
+    pub focus:      String,
+    pub align:      String,
+    /// KStars' own scheduler state (`SchedulerState`, ekos.h): 1 startup,
+    /// 2 running, 3 paused, 4 shutdown hold the devices.
+    pub scheduler:  i64,
+    /// (latitude, longitude east), degrees.
+    pub site:       Option<(f64, f64)>,
+    /// The running KStars profile: the first `selectedProfile` seen while
+    /// online, forgotten on each online edge (CLAUDE.md pitfall 30).
+    pub profile:    Option<String>,
+    /// INDI properties by (device, name), with the `prop_seq` they came at.
+    pub props:      BTreeMap<(String, String), (u64, Value)>,
+    pub prop_seq:   u64,
+    /// junos-guider's link, from `guider_state.attached`.
+    pub guider:     bool,
+}
+
+impl World {
+    /// Whether the engine reads this KStars message at all: a substring test
+    /// before any parse, as `stack.rs` does.
+    pub fn wants(text: &str) -> bool {
+        TYPES.iter().any(|t| text.contains(t))
+    }
+
+    /// The mount's state word: "Moving NE" is "Moving".
+    pub fn mount_state(&self) -> &str {
+        self.mount.split_whitespace().next().unwrap_or("")
+    }
+
+    /// KStars attached or left. A new session says nothing of the old one's
+    /// states, so they go (the site stays: it is the observatory's).
+    pub fn set_attached(&mut self, on: bool) {
+        let site = self.site;
+        let guider = self.guider;
+        *self = World { attached: on, site, guider, ..World::default() };
+    }
+
+    pub fn apply_guider(&mut self, text: &str) {
+        if !text.contains("guider_state") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+        if v["type"] == "guider_state" {
+            self.guider = v["payload"]["attached"].as_bool().unwrap_or(false);
+        }
+    }
+
+    pub fn apply(&mut self, text: &str) -> Vec<Ev> {
+        let mut evs = Vec::new();
+        if !Self::wants(text) {
+            return evs;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return evs };
+        let Some(t) = v["type"].as_str() else { return evs };
+        let p = &v["payload"];
+        let str_of = |k: &str| p[k].as_str().map(str::to_string);
+        match t {
+            "new_connection_state" => {
+                if let Some(c) = p["connected"].as_bool() {
+                    if !c {
+                        self.online = false;
+                    }
+                }
+                if let Some(o) = p["online"].as_bool() {
+                    if o != self.online {
+                        self.profile = None;
+                    }
+                    self.online = o;
+                }
+                evs.push(Ev::Connection);
+            }
+            "new_capture_state" => {
+                if let Some(n) = p["seqv"].as_u64() {
+                    self.seqv = Some(n as u32);
+                    self.seqr = p["seqr"].as_u64().map(|n| n as u32);
+                    evs.push(Ev::CaptureProgress);
+                }
+                if let Some(x) = p["expv"].as_f64() {
+                    self.expv = Some(x);
+                    self.expr = p["expr"].as_f64();
+                    evs.push(Ev::Exposure);
+                }
+                if let Some(s) = str_of("status") {
+                    self.capture = s.clone();
+                    evs.push(Ev::Capture(s));
+                }
+            }
+            "new_mount_state" => {
+                if let (Some(ra0), Some(de0)) = (p["ra0"].as_f64(), p["de0"].as_f64()) {
+                    self.ra0 = Some(ra0);
+                    self.de0 = Some(de0);
+                    evs.push(Ev::MountOther);
+                }
+                if let Some(f) = p["meridianFlipStatus"].as_i64() {
+                    self.flip = f;
+                    evs.push(Ev::MountOther);
+                }
+                if let Some(s) = str_of("status") {
+                    self.mount = s.clone();
+                    evs.push(Ev::Mount(s));
+                }
+            }
+            "new_guide_state" | "new_focus_state" | "new_align_state" => {
+                if let Some(s) = str_of("status") {
+                    match t {
+                        "new_guide_state" => self.guide = s,
+                        "new_focus_state" => self.focus = s,
+                        _ => self.align = s,
+                    }
+                    evs.push(Ev::Module);
+                }
+            }
+            "new_scheduler_state" => {
+                if let Some(s) = p["status"].as_i64() {
+                    self.scheduler = s;
+                    evs.push(Ev::Scheduler);
+                }
+            }
+            "capture_load_sequence_file" => {
+                if let Some(result) = p["result"].as_bool() {
+                    evs.push(Ev::LoadReply { result, path: str_of("path").unwrap_or_default() });
+                }
+            }
+            "dialog_get_info" => evs.push(Ev::Dialog(p.clone())),
+            "device_property_get" => {
+                if let (Some(device), Some(name)) = (str_of("device"), str_of("name")) {
+                    self.prop_seq += 1;
+                    self.props.insert((device.clone(), name.clone()), (self.prop_seq, p.clone()));
+                    evs.push(Ev::Prop { device, name });
+                }
+            }
+            "astro_get_location" => {
+                if let (Some(lat), Some(lon)) = (p["latitude"].as_f64(), p["longitude"].as_f64()) {
+                    self.site = Some((lat, lon));
+                    evs.push(Ev::Site);
+                }
+            }
+            "get_profiles" => {
+                if let Some(s) = p["selectedProfile"].as_str() {
+                    if self.online && self.profile.is_none() && !s.is_empty() {
+                        self.profile = Some(s.to_string());
+                    }
+                    evs.push(Ev::Profiles);
+                }
+            }
+            _ => {}
+        }
+        evs
+    }
+
+    /// Whether Capture is doing something a new batch must stop first.
+    pub fn capture_busy(&self) -> bool {
+        !matches!(self.capture.as_str(), "" | "Idle" | "Complete" | "Aborted")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folds_the_states() {
+        let mut w = World::default();
+        assert!(w.apply(r#"{"type":"new_focus_ignored","payload":{}}"#).is_empty());
+        w.apply(r#"{"type":"new_connection_state","payload":{"connected":true,"online":true}}"#);
+        assert!(w.online);
+        assert_eq!(w.apply(r#"{"payload":{"profiles":[],"selectedProfile":"Sim"},"type":"get_profiles"}"#),
+                   vec![Ev::Profiles]);
+        assert_eq!(w.profile.as_deref(), Some("Sim"));
+        // The combo moving later doesn't change the running profile.
+        w.apply(r#"{"type":"get_profiles","payload":{"selectedProfile":"Other"}}"#);
+        assert_eq!(w.profile.as_deref(), Some("Sim"));
+        w.apply(r#"{"type":"new_connection_state","payload":{"connected":true,"online":false}}"#);
+        assert_eq!(w.profile, None);
+
+        assert_eq!(w.apply(r#"{"type":"new_capture_state","payload":{"seqv":3,"seqr":10,"seql":""}}"#),
+                   vec![Ev::CaptureProgress]);
+        assert_eq!((w.seqv, w.seqr), (Some(3), Some(10)));
+        w.apply(r#"{"type":"new_mount_state","payload":{"status":"Moving NE"}}"#);
+        assert_eq!(w.mount_state(), "Moving");
+        w.apply(r#"{"type":"new_scheduler_state","payload":{"status":2}}"#);
+        assert_eq!(w.scheduler, 2);
+        assert_eq!(w.apply(r#"{"type":"capture_load_sequence_file","payload":{"result":false,"path":"/a.esq"}}"#),
+                   vec![Ev::LoadReply { result: false, path: "/a.esq".into() }]);
+        w.apply(r#"{"type":"device_property_get","payload":{"device":"Cap","name":"CAP_PARK","state":1,"switches":[]}}"#);
+        assert_eq!(w.props[&("Cap".to_string(), "CAP_PARK".to_string())].0, 1);
+        w.apply(r#"{"type":"astro_get_location","payload":{"latitude":48.8,"longitude":2.3}}"#);
+        assert_eq!(w.site, Some((48.8, 2.3)));
+        w.set_attached(false);
+        assert_eq!((w.capture.as_str(), w.site), ("", Some((48.8, 2.3))));
+    }
+}

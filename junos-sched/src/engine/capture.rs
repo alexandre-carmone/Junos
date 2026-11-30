@@ -1,0 +1,268 @@
+//! The Capture step: the job's rows shot as single-row batches.
+//!
+//! Each batch is one `.esq` with one `<Job>` whose `Count` is what the row
+//! still needs (or one dither interval with junos-guider), loaded by path —
+//! `filedata` leaks a temporary file per load (message.cpp:694) — then
+//! started. One row per file keeps `seqv` (which carries no row index)
+//! unambiguous and never meets KStars' "All jobs are complete" box
+//! (cameraprocess.cpp:3410). KStars resets its frame counts on every load,
+//! so `JobProgress::done` is the count.
+//!
+//! What the statuses mean here (verified in the fork):
+//! - `capture_stop` gives `Idle`, never `Aborted`; an `Aborted` is a real
+//!   failure (camerastate / cameraprocess).
+//! - At the end of a queue Capture sends `Idle` then `Complete`
+//!   (cameraprocess.cpp:1517-1525): an `Idle` with no `Complete` within 5 s
+//!   is a stop from outside the scheduler, which pauses the run.
+
+use serde_json::json;
+
+use super::steps::{Accept, Cx, Fail, Res};
+use super::world::{Ev, World};
+use super::Out;
+use super::persist::LogLevel;
+use crate::esq::build_esq;
+use crate::model::{FrameKind, Guider};
+
+/// Wait this long for `Idle` after the engine's own `capture_stop`.
+const STOP_WAIT_MS: i64 = 15_000;
+/// The load reply must come within this.
+const LOAD_WAIT_MS: i64 = 15_000;
+/// An `Idle` this long without `Complete` is an outside stop.
+const IDLE_GRACE_MS: i64 = 5_000;
+/// A frame may take its exposure and delay plus this before the camera
+/// counts as stalled.
+const STALL_MARGIN_MS: i64 = 120_000;
+
+enum Phase {
+    Stopping { until: i64 },
+    Loading { until: i64 },
+    Starting(Accept),
+    Running,
+    Finished,
+}
+
+pub struct CaptureRun {
+    phase:         Phase,
+    row:           usize,
+    planned:       u32,
+    /// `done[row]` when the batch was loaded.
+    base:          u32,
+    path:          String,
+    /// Exposure and delay of one frame.
+    frame_ms:      i64,
+    last_progress: i64,
+    temp_since:    Option<i64>,
+    idle_at:       Option<i64>,
+}
+
+impl CaptureRun {
+    pub fn start(cx: &mut Cx) -> CaptureRun {
+        let mut run = CaptureRun {
+            phase:         Phase::Finished,
+            row:           0,
+            planned:       0,
+            base:          0,
+            path:          String::new(),
+            frame_ms:      0,
+            last_progress: cx.now,
+            temp_since:    None,
+            idle_at:       None,
+        };
+        run.next(cx);
+        run
+    }
+
+    /// The next batch, after making Capture idle; `Done` when every row is.
+    fn next(&mut self, cx: &mut Cx) -> Res {
+        cx.prog.align(&cx.job.frames);
+        if cx.prog.complete(&cx.job.frames) {
+            self.phase = Phase::Finished;
+            return Res::Done;
+        }
+        if cx.world.capture_busy() {
+            cx.stop("capture", "capture_stop");
+            self.phase = Phase::Stopping { until: cx.now + STOP_WAIT_MS };
+        } else {
+            self.load(cx);
+        }
+        Res::Pending
+    }
+
+    fn load(&mut self, cx: &mut Cx) {
+        let frames = &cx.job.frames;
+        let Some(row) = (0..frames.len()).find(|&i| cx.prog.done[i] < frames[i].count) else {
+            self.phase = Phase::Finished;
+            return;
+        };
+        let frame = &frames[row];
+        let base = cx.prog.done[row];
+        let remaining = frame.count - base;
+        let junos = matches!(cx.rig.map(|r| &r.guider), Some(Guider::Junos { .. }));
+        let batch = match cx.rig.map(|r| &r.guider) {
+            Some(Guider::Junos { dither_every, .. }) if frame.kind == FrameKind::Light => {
+                remaining.min((*dither_every).max(1))
+            }
+            _ => remaining,
+        };
+        let mut esq = frame.to_esq_row(&cx.job.fits_dir);
+        esq.count = batch;
+        if frame.kind == FrameKind::Light {
+            esq.target_name = cx.job.target.as_ref().map(|t| t.name.clone()).filter(|n| !n.is_empty());
+        }
+        let mut head = cx.job.head.clone();
+        if junos {
+            // junos-guider dithers between batches; Capture must not, nor
+            // watch a guide drift it can't see (KStars dithers by pulsing
+            // the mount when `ditherNoGuiding` is on).
+            esq.guide_dither_per_job = -1;
+            head.guide_deviation.enabled = false;
+            head.guide_start_deviation.enabled = false;
+        }
+        self.path = format!("{}/{}.esq", cx.esq_dir.trim_end_matches('/'), cx.job.id);
+        cx.out.push(Out::WriteFile { path: self.path.clone(), contents: build_esq(&head, &[esq]) });
+        cx.ks("capture_load_sequence_file", json!({"filepath": self.path}));
+        cx.note(LogLevel::Info, "batch", format!(
+            "row {}: {} × {} s {:?}{}", row + 1, batch, frame.exposure, frame.kind,
+            frame.filter.as_deref().map(|f| format!(" {f}")).unwrap_or_default()));
+        self.row = row;
+        self.planned = batch;
+        self.base = base;
+        self.frame_ms = ((frame.exposure + frame.delay_s as f64) * 1000.0) as i64;
+        self.temp_since = None;
+        self.idle_at = None;
+        self.phase = Phase::Loading { until: cx.now + LOAD_WAIT_MS };
+    }
+
+    fn running(&mut self, cx: &mut Cx) {
+        self.phase = Phase::Running;
+        self.last_progress = cx.now;
+    }
+
+    fn count(&mut self, cx: &mut Cx, n: u32) {
+        let done = self.base + n.min(self.planned);
+        if cx.prog.done[self.row] != done {
+            cx.prog.done[self.row] = done;
+            *cx.dirty = true;
+        }
+    }
+
+    fn batch_done(&mut self, cx: &mut Cx) -> Res {
+        self.count(cx, self.planned);
+        *cx.good_batch = true;
+        cx.note(LogLevel::Info, "batch_done", format!("row {}: {} frames", self.row + 1, cx.prog.done[self.row]));
+        self.next(cx)
+    }
+
+    fn aborted(&mut self, cx: &mut Cx) -> Res {
+        if cx.expected("capture") {
+            return Res::Pending;
+        }
+        // M2: a guide abort within ±10 s runs the policy's on_guide_lost here.
+        Fail::step("capture_aborted", "Capture aborted")
+    }
+
+    pub fn on(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
+        match &mut self.phase {
+            Phase::Finished => Res::Done,
+            Phase::Stopping { until } => {
+                if !cx.world.capture_busy() {
+                    self.load(cx);
+                } else if cx.now >= *until {
+                    cx.note(LogLevel::Warn, "capture_busy", format!("Capture still {}: loading anyway", cx.world.capture));
+                    self.load(cx);
+                }
+                if matches!(self.phase, Phase::Finished) { Res::Done } else { Res::Pending }
+            }
+            Phase::Loading { until } => match ev {
+                Some(Ev::LoadReply { result, path }) if *path == self.path => {
+                    if *result {
+                        cx.ks("capture_start", json!({}));
+                        self.phase = Phase::Starting(Accept::new(cx.now));
+                        Res::Pending
+                    } else {
+                        Fail::config("load_failed", format!("KStars refused the sequence {}", self.path))
+                    }
+                }
+                _ if cx.now >= *until => Fail::config("load_no_reply", "KStars did not answer the sequence load"),
+                _ => Res::Pending,
+            },
+            Phase::Starting(accept) => match ev {
+                Some(Ev::Capture(s)) if s == "Complete" => self.batch_done(cx),
+                Some(Ev::Capture(s)) if s == "Aborted" => self.aborted(cx),
+                Some(Ev::Capture(s)) if !matches!(s.as_str(), "Idle" | "") => {
+                    self.running(cx);
+                    self.on(cx, ev)
+                }
+                Some(Ev::CaptureProgress | Ev::Exposure) => {
+                    self.running(cx);
+                    self.on(cx, ev)
+                }
+                _ => accept.check(cx, 20_000, 30_000, "capture_start"),
+            },
+            Phase::Running => self.on_running(cx, ev),
+        }
+    }
+
+    fn on_running(&mut self, cx: &mut Cx, ev: Option<&Ev>) -> Res {
+        match ev {
+            Some(Ev::CaptureProgress) => {
+                if let Some(n) = cx.world.seqv {
+                    self.count(cx, n);
+                }
+                self.last_progress = cx.now;
+            }
+            Some(Ev::Exposure) => self.last_progress = cx.now,
+            Some(Ev::Capture(s)) => match s.as_str() {
+                "Complete" => return self.batch_done(cx),
+                "Aborted" => return self.aborted(cx),
+                "Idle" => {
+                    if !cx.expected("capture") {
+                        self.idle_at.get_or_insert(cx.now);
+                    }
+                }
+                "Setting Temperature" => {
+                    self.temp_since.get_or_insert(cx.now);
+                }
+                _ => {
+                    if self.temp_since.take().is_some() {
+                        self.last_progress = cx.now;
+                    }
+                    self.idle_at = None;
+                }
+            },
+            _ => {}
+        }
+        if self.idle_at.is_some_and(|t| cx.now - t >= IDLE_GRACE_MS) {
+            return Res::Pause("Capture was stopped outside the scheduler".into());
+        }
+        let cooler_ms = cx.rig.map_or(20, |r| r.cooler_timeout_min) as i64 * 60_000;
+        if let Some(since) = self.temp_since {
+            if cx.now - since >= cooler_ms {
+                cx.stop("capture", "capture_stop");
+                return Fail::step("cooler_timeout", "the camera did not reach its temperature");
+            }
+        } else if self.idle_at.is_none() && cx.now - self.last_progress >= self.frame_ms + STALL_MARGIN_MS {
+            cx.stop("capture", "capture_stop");
+            return Fail::step("camera_stall", "no frame progress from the camera");
+        }
+        Res::Pending
+    }
+
+    pub fn batch(&self) -> Option<(usize, u32)> {
+        match self.phase {
+            Phase::Loading { .. } | Phase::Starting(_) | Phase::Running => Some((self.row, self.planned)),
+            _ => None,
+        }
+    }
+
+    pub fn detail(&self, world: &World) -> String {
+        match &self.phase {
+            Phase::Stopping { .. } => "stopping Capture".into(),
+            Phase::Loading { .. } => "loading the sequence".into(),
+            Phase::Starting(_) => "starting Capture".into(),
+            Phase::Running => world.capture.clone(),
+            Phase::Finished => "done".into(),
+        }
+    }
+}
