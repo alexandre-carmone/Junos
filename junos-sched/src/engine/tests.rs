@@ -756,6 +756,23 @@ fn back_from_a_drop() -> H {
 }
 
 #[test]
+fn a_reattach_waits_quietly_for_the_profile() {
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.run_batch();
+    h.input(Input::KsAttached(false));
+    assert_eq!(job(&h)["why_not"], "kstars_away");
+    h.input(Input::KsAttached(true));
+    assert_eq!(job(&h)["why_not"], "ekos_offline");
+    h.ks("new_connection_state", json!({"connected": true, "online": true}));
+    h.advance(2);
+    assert!(!h.e.persisted().log.iter().any(|l| l.code == "waiting"));
+    assert_ne!(h.state()["run"], "waiting");
+    h.ks("get_profiles", json!({"selectedProfile": "Sim"}));
+    assert_eq!(h.state()["active"]["kind"], "capture");
+}
+
+#[test]
 fn a_browser_stop_right_after_a_reattach_pauses() {
     let mut h = back_from_a_drop();
     h.advance(5);

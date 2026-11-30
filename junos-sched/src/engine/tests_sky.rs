@@ -78,6 +78,11 @@ fn a_mount_already_there_arrives_through_its_coordinates() {
     }
     assert_eq!(h.kind(), "track");
     h.advance(1);
+    // Arrived: 3 s to settle.
+    assert_eq!(h.state()["active"]["detail"], "settling");
+    h.advance(2);
+    assert_eq!(h.kind(), "track");
+    h.advance(1);
     assert_eq!(h.kind(), "capture");
     h.run_batch();
 }
@@ -107,6 +112,7 @@ fn a_slew_that_never_starts_is_rejected() {
     h.mount("Slewing");
     h.at(RA_H * 15.0, DEC);
     h.mount("Tracking");
+    h.advance(3);
     assert_eq!(h.kind(), "capture");
 }
 
@@ -140,6 +146,7 @@ fn our_own_guide_stop_before_a_slew_is_no_failure() {
     h.mount("Slewing");
     h.at(RA_H * 15.0, DEC);
     h.mount("Tracking");
+    h.advance(3);
     // Guide starts again, then the capture.
     assert_eq!(h.kind(), "guide");
     assert!(types(&h.sent()).contains(&"guide_start".to_string()));
@@ -161,6 +168,7 @@ fn align_first_slews_then_solves() {
     h.mount("Slewing");
     h.at(RA_H * 15.0, DEC);
     h.mount("Tracking");
+    h.advance(3);
     let sent: Vec<Value> = h.sent();
     let invokes: Vec<&Value> = sent.iter().filter(|m| m["type"] == "invoke_method").collect();
     assert_eq!(invokes[0]["payload"], json!({"object": "Align", "name": "setSolverAction", "args": [{"type": 2, "value": 1}]}));
@@ -379,6 +387,38 @@ fn a_meridian_flip_hides_align_terminal_states() {
     h.align("In Progress");
     h.align("Complete");
     assert_eq!(h.kind(), "capture");
+}
+
+#[test]
+fn a_flip_that_never_ends_fails_the_step() {
+    let mut h = H::new(light(vec![StepKind::Capture], 3));
+    h.online();
+    h.go();
+    h.run_batch();
+    h.ks("new_capture_state", json!({"expv": 9.0, "expr": 10.0}));
+    h.flip(3);
+    h.advance(30 * 60 - 1);
+    assert_eq!(h.attempt(), 1);
+    h.advance(1);
+    assert!(h.logged("flip_stuck"));
+    assert_eq!(h.attempt(), 2);
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    // The clock runs again though KStars still says flipping: the retry
+    // goes after its 5 s.
+    h.capture("Idle");
+    h.advance(5);
+    h.run_batch();
+}
+
+#[test]
+fn the_caps_are_asked_on_each_online_edge() {
+    let mut p = light(vec![StepKind::Capture], 2);
+    p.rigs[0].cap = Some("Flip Flat".into());
+    let mut h = H::new(p);
+    h.online();
+    let sent = h.sent();
+    let get = find(&sent, "device_property_get").expect("the cap asked");
+    assert_eq!(get["payload"], json!({"device": "Flip Flat", "property": "CAP_PARK"}));
 }
 
 #[test]

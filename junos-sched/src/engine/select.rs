@@ -117,6 +117,12 @@ impl Engine {
         if prog.and_then(|p| p.cooldown_until).is_some_and(|c| c > t) {
             return Some("cooling");
         }
+        if !self.world.attached {
+            return Some("kstars_away");
+        }
+        if !self.world.online {
+            return Some("ekos_offline");
+        }
         match &self.world.profile {
             None => return Some("profile_unknown"),
             Some(p) if *p != job.rig => return Some("other_profile"),
@@ -153,6 +159,9 @@ impl Engine {
             None if self.plan.jobs.iter().all(|j| Self::finished(self.why_not(j))) => {
                 self.end_night("all jobs are finished");
             }
+            // KStars' profile is asked on each online edge: no job is known
+            // to be unable to run before its answer.
+            None if self.world.profile.is_none() => {}
             None => {
                 if self.run != RunState::Waiting {
                     self.log(LogLevel::Info, None, None, "waiting", "no job can run now");
@@ -194,7 +203,9 @@ impl Engine {
             .map_or(self.now + 86_400_000, ms_of);
         let mut t = self.now + SAMPLE_MS;
         while t < dawn {
-            let open = self.plan.jobs.iter().any(|j| matches!(self.why_not_at(j, t), None | Some("profile_unknown")));
+            let open = self.plan.jobs.iter().any(|j| {
+                matches!(self.why_not_at(j, t), None | Some("profile_unknown" | "kstars_away" | "ekos_offline"))
+            });
             if open {
                 return true;
             }

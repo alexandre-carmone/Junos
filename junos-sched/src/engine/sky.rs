@@ -39,6 +39,8 @@ const ALIGN_TRACK_DEG: f64 = 2.0;
 const NO_MOTION_MS: i64 = 30_000;
 /// A Tracking mount this long after the goto, on target, has arrived.
 const ARRIVED_MS: i64 = 5_000;
+/// After arriving, the mount settles this long before the next step.
+const SETTLE_MS: i64 = 3_000;
 const ALIGN_QUIET_MS: i64 = 180_000;
 const FOCUS_QUIET_MS: i64 = 180_000;
 const FOCUS_ABORT_GRACE_MS: i64 = 90_000;
@@ -69,23 +71,27 @@ fn no_target() -> Res {
 
 // ── Track ──────────────────────────────────────────────────────────────
 
-/// Slew to the target and track. Guiding stops first (a slew aborts it
-/// anyway, guide.cpp:1942); a parked mount is unparked inline.
+/// Slew to the target and track, then let the mount settle 3 s. Guiding
+/// stops first (a slew aborts it anyway, guide.cpp:1942); a parked mount is
+/// unparked inline.
 pub struct TrackRun {
-    target: Option<(f64, f64)>,
-    unpark: Option<MountRun>,
+    target:  Option<(f64, f64)>,
+    unpark:  Option<MountRun>,
     /// When the goto went out.
-    sent:   i64,
-    slewed: bool,
-    moved:  bool,
-    last:   Option<(f64, f64)>,
-    probed: bool,
+    sent:    i64,
+    slewed:  bool,
+    moved:   bool,
+    last:    Option<(f64, f64)>,
+    probed:  bool,
+    /// When the mount arrived: settling.
+    arrived: Option<i64>,
 }
 
 impl TrackRun {
     pub fn start(cx: &mut Cx) -> TrackRun {
         let mut run = TrackRun {
             target: target(cx), unpark: None, sent: cx.now, slewed: false, moved: false, last: None, probed: false,
+            arrived: None,
         };
         if run.target.is_none() {
             return run;
@@ -137,7 +143,9 @@ impl TrackRun {
                     self.moved = true;
                 }
                 "Moving" => self.moved = true,
-                "Tracking" if self.slewed => return Res::Done,
+                "Tracking" if self.slewed => {
+                    self.arrived.get_or_insert(cx.now);
+                }
                 "Error" => return Fail::step("mount_error", "the mount reports an error"),
                 "Parking" | "Parked" => return Fail::step("parked", "the mount parked instead of slewing"),
                 "Idle" if self.slewed && !near => {
@@ -158,7 +166,10 @@ impl TrackRun {
         }
         let waited = cx.now - self.sent;
         if waited >= ARRIVED_MS && near && cx.world.mount_state() == "Tracking" {
-            return Res::Done;
+            self.arrived.get_or_insert(cx.now);
+        }
+        if let Some(t) = self.arrived {
+            return if cx.now - t >= SETTLE_MS { Res::Done } else { Res::Pending };
         }
         if !self.moved {
             if waited >= NO_MOTION_MS + 10_000 {
@@ -179,7 +190,15 @@ impl TrackRun {
     }
 
     pub fn detail(&self) -> String {
-        if self.unpark.is_some() { "unparking".into() } else if self.slewed { "slewing".into() } else { "goto sent".into() }
+        if self.unpark.is_some() {
+            "unparking".into()
+        } else if self.arrived.is_some() {
+            "settling".into()
+        } else if self.slewed {
+            "slewing".into()
+        } else {
+            "goto sent".into()
+        }
     }
 }
 

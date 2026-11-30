@@ -75,6 +75,9 @@ const LINK_ALERT_MS: i64 = 5 * 60_000;
 const PARK_RETRY_MS: i64 = 2 * 60_000;
 /// The cooldown of a job whose steps ended with frames left.
 const LEFT_COOLDOWN_MIN: u32 = 20;
+/// A meridian flip still under way after this is stuck: the step clock runs
+/// again and the active step fails.
+const FLIP_STUCK_MS: i64 = 30 * 60_000;
 
 pub struct EngineCfg {
     /// Local time minus UTC, minutes: the night rolls over at local noon.
@@ -193,6 +196,9 @@ pub struct Engine {
     /// the flip under way.
     frozen:     i64,
     flip_since: Option<i64>,
+    /// The flip under way was given up on (`FLIP_STUCK_MS`): the clock runs
+    /// until KStars reports another.
+    flip_stuck: bool,
     link_ok:    bool,
     dialog:     Option<String>,
     booted:     bool,
@@ -233,6 +239,7 @@ impl Engine {
             guide_lost: None,
             frozen: 0,
             flip_since: None,
+            flip_stuck: false,
             link_ok: false,
             dialog: None,
             booted: false,
@@ -265,9 +272,23 @@ impl Engine {
         self.now - self.frozen - self.flip_since.map_or(0, |s| self.now - s)
     }
 
-    /// Stop or restart the step clock as a flip starts or ends.
+    /// Stop or restart the step clock as a flip starts or ends; a flip that
+    /// lasts past `FLIP_STUCK_MS` fails the active step.
     fn follow_flip(&mut self) {
-        match (self.world.flipping(), self.flip_since) {
+        if !self.world.flipping() {
+            self.flip_stuck = false;
+        }
+        if let Some(s) = self.flip_since.filter(|s| self.now - s >= FLIP_STUCK_MS) {
+            self.frozen += self.now - s;
+            self.flip_since = None;
+            self.flip_stuck = true;
+            if self.active.is_some() {
+                let f = Fail { class: Class::Step, code: "flip_stuck", text: "the meridian flip did not end in 30 min".into() };
+                self.fail_active(f);
+            }
+            return;
+        }
+        match (self.world.flipping() && !self.flip_stuck, self.flip_since) {
             (true, None) => {
                 self.flip_since = Some(self.now);
                 if self.active.is_some() {
@@ -383,6 +404,11 @@ impl Engine {
             if let Some(sd) = &mut self.shutdown {
                 sd.sent = None;
                 sd.probed = false;
+            }
+            // Whether each rig's cap is closed, for the first sky step.
+            let caps: BTreeSet<String> = self.plan.rigs.iter().filter_map(|r| r.cap.clone()).collect();
+            for cap in caps {
+                self.ks("device_property_get", json!({"device": cap, "property": "CAP_PARK"}));
             }
             if self.run == RunState::Suspended {
                 // Capture may have run on without us: its frames are not
@@ -825,6 +851,24 @@ impl Engine {
                 }
             }
         })
+    }
+
+    /// Fail the running attempt (or recovery) from outside the step.
+    fn fail_active(&mut self, f: Fail) {
+        let tag = self.with_cx(|cx, a| match &a.phase {
+            Phase::Run(run) => {
+                run.abandon(cx);
+                Some(Tag::Run)
+            }
+            Phase::Recover { run, .. } => {
+                run.abandon(cx);
+                Some(Tag::Recover)
+            }
+            _ => None,
+        }).flatten();
+        if let Some(tag) = tag {
+            self.settle(tag, Res::Fail(f));
+        }
     }
 
     fn settle(&mut self, tag: Tag, res: Res) {
