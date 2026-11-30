@@ -118,6 +118,8 @@ pub fn JobCard(
     open: RwSignal<Option<usize>>,
     camera: Signal<CameraSnapshot>,
     filter_wheel: Signal<FilterWheelSnapshot>,
+    /// Hide the per-row dither: the Scheduler's Junos mode doesn't use it.
+    #[prop(optional)] no_dither: bool,
 ) -> impl IntoView {
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
     let tr = move || t(lang.get());
@@ -275,7 +277,7 @@ pub fn JobCard(
             {move || label(tr())}
         </button>
     };
-    let dither = move || is_light.get().then(|| view! {
+    let dither = move || (is_light.get() && !no_dither).then(|| view! {
         <div class="flex flex-col gap-[3px]">
             <span class=LABEL>{move || tr().seq_dither}</span>
             <div class="flex flex-wrap items-center gap-[4px]">

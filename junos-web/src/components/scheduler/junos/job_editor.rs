@@ -159,8 +159,20 @@ impl JobDraft {
         } else {
             None
         };
-        let frames: Vec<Frame> = self.frames.with(|fs| fs.iter().map(|f| to_frame(f, camera)).collect::<Option<_>>())
+        let mut frames: Vec<Frame> = self.frames.with(|fs| fs.iter().map(|f| to_frame(f, camera)).collect::<Option<_>>())
             .ok_or(tr.seq_err_values)?;
+        // Without the camera's ISO list (no INDI `CCD_ISO` yet) the editor
+        // shows no ISO: a row keeps the one it had, or its counts would go
+        // with an edit of something else.
+        if camera.iso_options.is_empty() {
+            let old = self.orig.with(|o| {
+                o.as_ref().and_then(|id| plan.jobs.iter().find(|j| j.id == *id)).map(|j| j.frames.clone())
+            }).unwrap_or_default();
+            let bare = |f: &Frame| Frame { iso_index: None, count: 0, ..f.clone() };
+            for f in frames.iter_mut().filter(|f| f.iso_index.is_none()) {
+                f.iso_index = old.iter().find(|o| bare(o) == bare(f)).and_then(|o| o.iso_index);
+            }
+        }
         if !self.limits.with(SeqLimits::is_valid) {
             return Err(tr.seq_err_limits);
         }

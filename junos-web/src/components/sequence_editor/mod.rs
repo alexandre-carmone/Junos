@@ -52,8 +52,9 @@ pub fn SequenceEditor(
     #[prop(into)] capture_settings: Signal<Value>,
     #[prop(into)] camera:       Signal<CameraSnapshot>,
     #[prop(into)] filter_wheel: Signal<FilterWheelSnapshot>,
-    /// Hide the panel / dust cap row: the Scheduler's Junos mode drives the
-    /// cap and panel itself.
+    /// Hide the panel / dust cap row and each row's dither: the Scheduler's
+    /// Junos mode drives the cap and panel itself, and dithers (or not) by
+    /// its rig's guider.
     #[prop(optional)] no_end: bool,
 ) -> impl IntoView {
     let lang = use_context::<RwSignal<Lang>>().unwrap_or_else(|| RwSignal::new(Lang::En));
@@ -96,7 +97,7 @@ pub fn SequenceEditor(
             // unmounts only the last card, and each card reads its row
             // reactively, so edits and reorders never rebuild the list.
             <For each=move || 0..frames.with(Vec::len) key=|i| *i let:idx>
-                <JobCard idx=idx frames=frames open=open camera=camera filter_wheel=filter_wheel />
+                <JobCard idx=idx frames=frames open=open camera=camera filter_wheel=filter_wheel no_dither=no_end />
             </For>
 
             // The panel and cap once the calibration frames are done.
