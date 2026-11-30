@@ -2204,6 +2204,7 @@
   "jsched_ref_not_aborted": "The job is neither skipped nor aborted",
   "jsched_issue_wall_flat_before_light": "A wall flat before a light row: the lights would be shot at the wall, tracking off",
   "jsched_reason_night_over_while_away": "the night ended while KStars was away",
+  "jsched_reason_restart_park": "parking the mount, as before the server restart",
   "jsched_err_no_response": "No answer in time",
   "jsched_err_timeout": "Timed out",
   "jsched_err_guide_lost": "Guiding was lost",

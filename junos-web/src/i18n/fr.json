@@ -2294,6 +2294,7 @@
   "jsched_ref_not_aborted": "La tâche n'est ni passée ni abandonnée",
   "jsched_issue_wall_flat_before_light": "Un flat au mur avant une ligne de lumières : les lumières seraient prises face au mur, suivi coupé",
   "jsched_reason_night_over_while_away": "la nuit s'est terminée pendant l'absence de KStars",
+  "jsched_reason_restart_park": "parcage de la monture repris après le redémarrage du serveur",
   "jsched_err_no_response": "Pas de réponse à temps",
   "jsched_err_timeout": "Délai dépassé",
   "jsched_err_guide_lost": "Guidage perdu",

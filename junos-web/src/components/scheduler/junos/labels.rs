@@ -173,6 +173,7 @@ pub fn run_reason(tr: &'static Translations, state: &Value) -> Option<String> {
         "dawn" => tr.jsched_reason_dawn,
         "night_over" => tr.jsched_reason_night_over,
         "night_over_while_away" => tr.jsched_reason_night_over_while_away,
+        "restart_park" => tr.jsched_reason_restart_park,
         "waiting" => tr.jsched_reason_waiting,
         "filler" => tr.jsched_reason_filler,
         code @ ("park_failed" | "step_failed") => {

@@ -493,7 +493,7 @@ translations! {
     // Scheduler › Junos mode: refusals, a job's last error
     jsched_ref_stale_rev, jsched_ref_running_job, jsched_ref_job_active, jsched_ref_not_running, jsched_ref_not_paused,
     jsched_ref_already_running, jsched_ref_no_job, jsched_ref_bad_plan, jsched_ref_bad_action, jsched_ref_not_aborted,
-    jsched_issue_wall_flat_before_light, jsched_reason_night_over_while_away, jsched_err_no_response, jsched_err_timeout,
+    jsched_issue_wall_flat_before_light, jsched_reason_night_over_while_away, jsched_reason_restart_park, jsched_err_no_response, jsched_err_timeout,
     jsched_err_guide_lost, jsched_err_slew_rejected, jsched_err_mount_error, jsched_err_guider_connect,
     jsched_err_capture_aborted, jsched_err_settle_failed, jsched_err_parked, jsched_err_mount_parked,
     jsched_err_guider_link, jsched_err_guide_refused, jsched_err_guide_aborted, jsched_err_focus_failed,
