@@ -221,11 +221,14 @@ fn job_card(
     // Why it doesn't run, its last error, its cooldown and aborts.
     let notes = move || st.with(|s| {
         let why = why_not_text(tr, &s["why_not"]);
-        // A skip's "skipped" says no more than the status.
-        // Translated by its code, the English text as the title.
-        let err = Some(&s["last_error"]).filter(|_| s["skipped"].as_bool() != Some(true))
-            .and_then(|e| Some((last_error_text(tr, e)?, reason_text(e).unwrap_or_default())));
         let cooldown = to_ms(&s["cooldown_until"]).filter(|t| *t > now.get()).map(hms);
+        // The last error only while it holds the job back (aborted, in
+        // error, cooling down): the engine keeps it after the job recovers.
+        // A skip's "skipped" says no more than the status. Translated by its
+        // code, the English text as the title.
+        let holds = matches!(s["status"].as_str(), Some("aborted" | "error")) || cooldown.is_some();
+        let err = Some(&s["last_error"]).filter(|_| holds && s["skipped"].as_bool() != Some(true))
+            .and_then(|e| Some((last_error_text(tr, e)?, reason_text(e).unwrap_or_default())));
         let aborts = s["aborts"].as_u64().filter(|a| *a > 0);
         view! {
             {why.map(|w| view! { <span class="text-xs text-text-muted">{format!("{} {w}", tr.jsched_why_not)}</span> })}
