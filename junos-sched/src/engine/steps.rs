@@ -92,6 +92,8 @@ pub struct Cx<'a> {
     /// When Ekos' guiding last aborted or failed calibration on its own
     /// (step clock).
     pub guide_lost: Option<i64>,
+    /// A browser sent a stop moments ago (`Input::UserStop`).
+    pub user_stop:  bool,
 }
 
 impl Cx<'_> {
@@ -279,8 +281,8 @@ impl StepRun {
         }
     }
 
-    /// The running batch: (row, planned).
-    pub fn batch(&self) -> Option<(usize, u32)> {
+    /// The running batch.
+    pub fn batch(&self) -> Option<super::capture::Batch> {
         match self {
             StepRun::Capture(c) => c.batch(),
             _ => None,

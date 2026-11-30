@@ -59,7 +59,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::astro::twilight;
-use crate::model::{validate, Job, Level, OnFail, Plan, Policy, Recovery, StepKind};
+use crate::model::{validate, FrameKind, Job, Level, OnFail, Plan, Policy, Recovery, StepKind};
 pub use persist::{night_of, Alert, ErrInfo, Intent, JobProgress, JobStatus, LogLevel, LogLine, Persisted};
 use persist::{ALERT_CAP, LOG_CAP};
 use steps::{Class, Cx, Fail, MountRun, Res, StepRun};
@@ -430,6 +430,11 @@ impl Engine {
             Ev::Connection => self.link_changed(),
             Ev::Dialog(p) => self.on_dialog(p),
             Ev::Mount(s) => self.mount_safety(s),
+            // Two schedulers can't share the rig.
+            Ev::Scheduler if (1..=4).contains(&self.world.scheduler)
+                && matches!(self.run, RunState::Running | RunState::Waiting) => {
+                self.pause("KStars' own scheduler started", LogLevel::Warn);
+            }
             Ev::Guide(s) if matches!(s.as_str(), "Aborted" | "Calibration error") => {
                 let clock = self.clock();
                 let ours = self.expect.get("guide").is_some_and(|t| clock <= *t);
@@ -703,6 +708,7 @@ impl Engine {
                 dirty: &mut self.dirty,
                 good_batch: &mut self.good_batch,
                 guide_lost: self.guide_lost,
+                user_stop: self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS),
             };
             let r = f(&mut cx, a);
             (r, a.job.clone(), a.step)
@@ -873,7 +879,8 @@ impl Engine {
     fn step_failed(&mut self, f: Fail) {
         let Some(a) = &self.active else { return };
         let (job, step, attempt, policy) = (a.job.clone(), a.step, a.attempt, a.policy.clone());
-        if self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS) {
+        // A configuration failure is no stop of the user's, whenever it comes.
+        if f.class != Class::Config && self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS) {
             return self.pause("stopped from a browser", LogLevel::Warn);
         }
         if f.class == Class::Config {
@@ -1120,9 +1127,17 @@ impl Engine {
 
     // ── Dialogs ────────────────────────────────────────────────────────
 
-    /// KStars' message boxes: the shutter question and the dark-cover prompt
-    /// are answered during a capture (capturedeviceadaptor.cpp:607, 826);
-    /// anything else is an alert for the user.
+    /// KStars' message boxes. Their title, text and buttons come translated
+    /// (`KSMessageBox::createMessageObject` sends `i18n` strings), so the two
+    /// a dark batch meets are told apart by their shape: the shutter question
+    /// is a `questionYesNo` (icon 4, Question) naming the camera, the cover
+    /// prompt a `warningContinueCancel` (icon 2, Warning), both with their
+    /// two buttons in that order (capturedeviceadaptor.cpp:648, 827). The
+    /// shutter is answered from `rig.camera_has_shutter`; "Continue" goes
+    /// only to a rig that covers the scope itself (a cap, or a shutter).
+    /// Any other question during a capture, or one the rig can't answer,
+    /// blocks Capture: the run pauses with an alert for the user, who
+    /// answers it in KStars and resumes.
     fn on_dialog(&mut self, p: &Value) {
         let title = p["title"].as_str().unwrap_or("").to_string();
         let message = p["message"].as_str().unwrap_or("").to_string();
@@ -1138,23 +1153,37 @@ impl Engine {
         let buttons: Vec<String> = p["buttons"].as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(|b| b.replace('&', "")).collect())
             .unwrap_or_default();
-        let has = |b: &str| buttons.iter().any(|x| x == b);
-        let capturing = matches!(self.active.as_ref().map(|a| &a.phase), Some(Phase::Run(StepRun::Capture(_))));
-        let shutter = self.active_job()
-            .and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig))
-            .and_then(|r| r.camera_has_shutter);
-        let answer = match () {
-            _ if !capturing || title != "Dark Exposure" => None,
-            _ if has("Yes") && has("No") => shutter.map(|s| if s { "Yes" } else { "No" }),
-            _ if has("Continue") => Some("Continue"),
+        let icon = p["icon"].as_i64().unwrap_or(-1);
+        let batch = match self.active.as_ref().map(|a| &a.phase) {
+            Some(Phase::Run(StepRun::Capture(c))) => Some(c.batch()),
             _ => None,
         };
-        match answer {
-            Some(b) => {
-                self.ks("dialog_get_response", json!({"button": b}));
-                self.log(LogLevel::Info, None, None, "dialog", format!("answered \"{b}\" to KStars: {message}"));
-            }
-            None => self.log(LogLevel::Warn, None, None, "dialog", format!("KStars asks: {title}: {message}")),
+        let rig = self.active_job().and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig));
+        let dark = batch.flatten()
+            .and_then(|b| self.active_job().and_then(|j| j.frames.get(b.row)))
+            .is_some_and(|f| matches!(f.kind, FrameKind::Dark | FrameKind::Bias));
+        let two = buttons.len() == 2;
+        let camera = rig.map(|r| r.camera.as_str()).filter(|c| !c.is_empty());
+        let shutter_q = dark && two && icon == 4
+            && (title == "Dark Exposure" || camera.is_some_and(|c| message.contains(c)));
+        let cover_q = dark && two && icon == 2;
+        let shutter = rig.and_then(|r| r.camera_has_shutter);
+        let covered = rig.is_some_and(|r| r.cap.is_some() || r.camera_has_shutter == Some(true));
+        let answer = match () {
+            _ if shutter_q => shutter.map(|s| if s { 0 } else { 1 }),
+            _ if cover_q && covered => Some(0),
+            _ => None,
+        };
+        if let Some(i) = answer {
+            let b = buttons[i].clone();
+            self.ks("dialog_get_response", json!({"button": b}));
+            self.log(LogLevel::Info, None, None, "dialog", format!("answered \"{b}\" to KStars: {message}"));
+            return;
+        }
+        self.log(LogLevel::Warn, None, None, "dialog", format!("KStars asks: {title}: {message}"));
+        // A question waits for its answer, and Capture with it.
+        if batch.is_some() && buttons.len() >= 2 {
+            self.pause("KStars asks a question", LogLevel::Warn);
         }
     }
 
@@ -1224,11 +1253,12 @@ impl Engine {
                 "deadline": deadline.map(|d| d + behind), "detail": detail, "recovering": recovering,
             })
         });
+        // KStars' counts are shown once this batch sent its own.
         let batch = self.active.as_ref().and_then(|a| match &a.phase {
             Phase::Run(run) => run.batch(),
             _ => None,
-        }).map(|(row, planned)| json!({
-            "row": row, "planned": planned, "seqv": self.world.seqv, "expv": self.world.expv,
+        }).map(|b| json!({
+            "row": b.row, "planned": b.planned, "seqv": b.seqv, "expv": self.world.expv.filter(|_| b.exposing),
         }));
         let jobs: Vec<Value> = self.plan.jobs.iter().map(|job| {
             let mut p = self.st.jobs.get(&job.id).cloned().unwrap_or_default();

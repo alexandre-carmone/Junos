@@ -283,18 +283,52 @@ fn the_shutter_question_is_answered_from_the_rig() {
     let sent = h.sent();
     assert_eq!(sent.last().unwrap(), &json!({"type": "dialog_get_response", "payload": {"button": "No"}}));
 
-    // Unknown: the user is asked through an alert.
+    // Translated: told by its shape and the camera's name.
+    let mut p = darks(3);
+    p.rigs[0].camera_has_shutter = Some(true);
+    let mut h = H::new(p);
+    started(&mut h);
+    h.run_batch();
+    h.ks("dialog_get_info", json!({"title": "Exposition de noir", "message": "CCD Simulator a-t-il un obturateur ?",
+                                   "icon": 4, "timeout": 0, "buttons": ["&Oui", "&Non"], "default": "&Oui"}));
+    assert_eq!(h.sent().last().unwrap()["payload"]["button"], "Oui");
+    // Another question during the batch is the user's: alert and pause.
+    h.ks("dialog_get_info", json!({"title": "Question", "message": "Image transfer is disabled for this camera. Would you like to enable it?",
+                                   "icon": 4, "buttons": ["Yes", "No"]}));
+    assert!(!types(&h.sent()).contains(&"dialog_get_response".to_string()));
+    assert_eq!(h.state()["run"], "paused");
+
+    // Unknown: the user is asked through an alert, and the run waits.
     let mut h = H::new(darks(3));
     started(&mut h);
     h.run_batch();
     h.ks("dialog_get_info", ask);
     assert!(!types(&h.sent()).contains(&"dialog_get_response".to_string()));
     assert_eq!(h.state()["alerts"][0]["level"], "warn");
-    // The dark cover prompt goes on.
-    h.ks("dialog_get_info", json!({}));
-    h.ks("dialog_get_info", json!({"title": "Dark Exposure", "message": "Cover the telescope in order to take a dark exposure.",
-                                   "buttons": ["Continue", "Cancel"]}));
-    assert_eq!(h.sent().last().unwrap()["payload"]["button"], "Continue");
+    assert_eq!(h.state()["run"], "paused");
+}
+
+#[test]
+fn the_dark_cover_prompt_goes_on_only_for_a_covered_rig() {
+    let cover = |title: &str, buttons: [&str; 2]| json!({"title": title, "icon": 2, "timeout": 0, "buttons": buttons,
+        "message": "Cover the telescope in order to take a dark exposure.", "default": buttons[0]});
+    // A rig with a cap: "Continue", whatever the language.
+    let mut p = darks(3);
+    p.rigs[0].cap = Some("Flip Flat".into());
+    let mut h = H::new(p);
+    started(&mut h);
+    h.run_batch();
+    h.ks("dialog_get_info", cover("Exposition de noir", ["Continuer", "Annuler"]));
+    assert_eq!(h.sent().last().unwrap()["payload"]["button"], "Continuer");
+    assert_eq!(h.state()["run"], "running");
+
+    // Neither a cap nor a shutter: the scope would stay open.
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    h.run_batch();
+    h.ks("dialog_get_info", cover("Dark Exposure", ["Continue", "Cancel"]));
+    assert!(!types(&h.sent()).contains(&"dialog_get_response".to_string()));
+    assert_eq!(h.state()["run"], "paused");
 }
 
 #[test]
@@ -707,4 +741,90 @@ fn a_plan_that_failed_to_load_keeps_the_progress() {
     let mut h = H::with(Plan::default(), Some(saved));
     h.input(Input::Tick);
     assert_eq!(h.e.persisted().jobs["cal"].done, vec![2]);
+}
+
+/// Running, then KStars dropped and came back: the engine's `capture_stop`
+/// on the way back, and the job's batch running again.
+fn back_from_a_drop() -> H {
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.run_batch();
+    h.input(Input::KsAttached(false));
+    h.online();
+    assert_eq!(count_of(&h.run_batch()), 5);
+    h
+}
+
+#[test]
+fn a_browser_stop_right_after_a_reattach_pauses() {
+    let mut h = back_from_a_drop();
+    h.advance(5);
+    h.input(Input::UserStop("capture_stop".into()));
+    h.capture("Idle");
+    assert_eq!(h.state()["run"], "paused");
+    assert_eq!(h.state()["reason"], "Capture was stopped from a browser");
+}
+
+#[test]
+fn an_outside_stop_right_after_a_reattach_pauses() {
+    let mut h = back_from_a_drop();
+    h.advance(5);
+    h.capture("Idle");
+    h.advance(6);
+    assert_eq!(h.state()["run"], "paused");
+}
+
+#[test]
+fn a_stale_complete_does_not_count_a_batch() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    let outs = h.take();
+    let path = outs.iter().find_map(|o| match o {
+        Out::WriteFile { path, .. } => Some(path.clone()),
+        _ => None,
+    }).unwrap();
+    h.ks("capture_load_sequence_file", json!({"result": true, "path": path}));
+    // The probe's answer repeats the last batch's status.
+    h.advance(20);
+    h.capture("Complete");
+    assert_eq!(job(&h)["done"], json!([0]));
+    h.advance(10);
+    assert_eq!(h.state()["active"]["attempt"], 2);
+    assert!(h.e.persisted().log.iter().any(|l| l.code == "no_response"));
+}
+
+#[test]
+fn a_new_batch_shows_no_old_count() {
+    let mut h = H::new(plan(vec![frame(FrameKind::Dark, 2), frame(FrameKind::Bias, 4)], vec![Step::new(StepKind::Capture)]));
+    started(&mut h);
+    h.run_batch();
+    h.ks("new_capture_state", json!({"expv": 5.0, "expr": 10.0}));
+    h.seqv(2, 2);
+    assert_eq!(h.state()["batch"]["seqv"], 2);
+    h.capture("Complete");
+    h.run_batch();
+    let b = h.state()["batch"].clone();
+    assert_eq!((b["row"].as_u64(), b["seqv"].as_u64(), b["expv"].as_f64()), (Some(1), None, None));
+    h.seqv(1, 4);
+    assert_eq!(h.state()["batch"]["seqv"], 1);
+}
+
+#[test]
+fn a_refused_load_after_a_browser_stop_is_still_an_error() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    h.take();
+    h.input(Input::UserStop("align_stop".into()));
+    h.ks("capture_load_sequence_file", json!({"result": false, "path": "/q/esq/cal.esq"}));
+    assert_eq!(job(&h)["status"], "error");
+}
+
+#[test]
+fn kstars_own_scheduler_pauses_the_run() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    h.run_batch();
+    h.ks("new_scheduler_state", json!({"status": 1}));
+    assert_eq!(h.state()["run"], "paused");
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
 }
