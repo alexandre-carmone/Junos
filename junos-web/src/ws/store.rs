@@ -180,6 +180,21 @@ pub struct DeviceStore {
     /// `guider_rpc` calls waiting for their `guider_rpc_result`
     /// (`ws_helpers::guider_rpc`).
     pub guider_pending: GuiderPending,
+
+    // ── junos scheduler (`junos_sched_*`, junos-server's own scheduler) ──
+    // Raw payloads: the Scheduler tab's Junos mode reads them by key.
+    /// The plan (`junos_sched_plan {plan}`), `Null` until the relay sends it.
+    pub sched_plan: RwSignal<serde_json::Value>,
+    /// The run (`junos_sched_state`): run state, links, active step, jobs,
+    /// alerts.
+    pub sched_state: RwSignal<serde_json::Value>,
+    /// The calibration library (`junos_sched_library`).
+    pub sched_library: RwSignal<serde_json::Value>,
+    /// The log lines `[{t, level, job, step, code, text}]` in the order the
+    /// relay keeps them, `junos_sched_event`s appended; at most 300.
+    pub sched_log: RwSignal<serde_json::Value>,
+    /// `junos_sched_reply {req, ok, errors, rev}` by `req`, the last 20.
+    pub sched_replies: RwSignal<Vec<(String, serde_json::Value)>>,
 }
 
 /// The `guider_rpc` calls in flight, by id, each with the signal its reply
@@ -345,6 +360,11 @@ impl DeviceStore {
             guider_log: RwSignal::new(Vec::new()),
             guider_frame: RwSignal::new(None),
             guider_pending: StoredValue::new(HashMap::new()),
+            sched_plan: RwSignal::new(serde_json::Value::Null),
+            sched_state: RwSignal::new(serde_json::Value::Null),
+            sched_library: RwSignal::new(serde_json::Value::Null),
+            sched_log: RwSignal::new(serde_json::Value::Array(Vec::new())),
+            sched_replies: RwSignal::new(Vec::new()),
         }
     }
 
@@ -1568,6 +1588,33 @@ impl DeviceStore {
                         None => Ok(payload["result"].clone()),
                     }));
                 }
+            }
+
+            // junos-server's scheduler (`junos-server/src/sched.rs`): the
+            // stickies the relay replays, the log's deltas, and the replies
+            // (every browser gets every reply; a page waits for its `req`).
+            "junos_sched_plan" => self.sched_plan.set(payload["plan"].clone()),
+            "junos_sched_state" => self.sched_state.set(payload.clone()),
+            "junos_sched_library" => self.sched_library.set(payload.clone()),
+            "junos_sched_log" => self.sched_log.set(payload["lines"].clone()),
+            "junos_sched_event" => self.sched_log.update(|lines| {
+                if !lines.is_array() {
+                    *lines = serde_json::Value::Array(Vec::new());
+                }
+                if let Some(v) = lines.as_array_mut() {
+                    v.push(payload.clone());
+                    let extra = v.len().saturating_sub(300);
+                    v.drain(..extra);
+                }
+            }),
+            "junos_sched_reply" => {
+                let req = payload["req"].as_str().unwrap_or_default().to_string();
+                self.sched_replies.update(|v| {
+                    v.retain(|(r, _)| *r != req);
+                    v.push((req, payload.clone()));
+                    let extra = v.len().saturating_sub(20);
+                    v.drain(..extra);
+                });
             }
 
             // Reply to option_get — array of {name, value}, merged into the
