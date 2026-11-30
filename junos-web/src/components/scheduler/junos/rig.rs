@@ -60,7 +60,10 @@ pub fn RigSheet(
         profile.is_some_and(|p| ctl.plan().jobs.iter().any(|j| j.rig == p))
     };
     let on_save = move |_| {
-        let rig = draft.get_untracked();
+        let mut rig = draft.get_untracked();
+        // Trimmed here, not while typing: a space typed last would vanish.
+        rig.camera = rig.camera.trim().to_string();
+        rig.cap = rig.cap.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         let mut plan = ctl.plan_untracked();
         match sel.get_untracked().filter(|i| *i < plan.rigs.len()) {
             Some(i) => {
@@ -150,7 +153,7 @@ pub fn RigSheet(
                               |d| d.camera.clone(), |d, v| d.camera = v)}
                     {text_row(draft, move || tr().jsched_rig_cap, "jsched-devices",
                               |d| d.cap.clone().unwrap_or_default(),
-                              |d, v| d.cap = Some(v.trim().to_string()).filter(|v| !v.is_empty()))}
+                              |d, v| d.cap = Some(v).filter(|v| !v.is_empty()))}
                     <div class=ROW>
                         <span class=format!("{LABEL} flex-1")>{move || tr().jsched_rig_shutter}</span>
                         <select class=SELECT on:change=move |ev| {

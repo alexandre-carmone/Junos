@@ -20,6 +20,8 @@ pub fn PlanSettingsSheet(ctl: Ctl, on_close: Callback<()>, lang: RwSignal<Lang>)
     let on_save = move |_| {
         let mut plan = ctl.plan_untracked();
         plan.settings = draft.get_untracked();
+        // Trimmed here, not while typing: a space typed last would vanish.
+        plan.settings.library.dir = plan.settings.library.dir.trim().to_string();
         pending.track(ctl.save(&plan));
     };
 
@@ -52,7 +54,7 @@ pub fn PlanSettingsSheet(ctl: Ctl, on_close: Callback<()>, lang: RwSignal<Lang>)
                                      |s, v| s.filler = v.map(|m| Filler { min_gap_min: m.max(0.0) as u32 }))}
                         <span class="text-xs text-text-faint">{move || tr().jsched_set_filler_hint}</span>
                         {text_row(draft, move || tr().jsched_set_library_dir, "",
-                                  |s: &Settings| s.library.dir.clone(), |s, v| s.library.dir = v.trim().to_string())}
+                                  |s: &Settings| s.library.dir.clone(), |s, v| s.library.dir = v)}
                         {num_row(draft, move || tr().jsched_set_darks, "",
                                  |s: &Settings| f64::from(s.library.darks), |s, v| s.library.darks = v.max(1.0) as u32)}
                         {num_row(draft, move || tr().jsched_set_bias, "",
