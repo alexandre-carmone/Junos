@@ -90,6 +90,8 @@ const RESTART_WAIT_MS: i64 = 15 * 60_000;
 const LINK_ALERT_MS: i64 = 5 * 60_000;
 /// A safe park that didn't take is tried again after this.
 const PARK_RETRY_MS: i64 = 2 * 60_000;
+/// A park restored at boot waits this long at most for the mount's status.
+const STATES_WAIT_MS: i64 = 10_000;
 /// The cooldown of a job whose steps ended with frames left.
 const LEFT_COOLDOWN_MIN: u32 = 20;
 /// A job start waits this long at most for the cap's state and, after KStars
@@ -203,6 +205,10 @@ struct Active {
 struct Shutdown {
     sent:   Option<i64>,
     probed: bool,
+    /// A park restored at boot, not sent yet: until when its first
+    /// `mount_park` waits for the mount's status (`get_states`' answer);
+    /// `i64::MAX` until KStars is online.
+    wait:   Option<i64>,
 }
 
 struct Suspension {
@@ -451,8 +457,16 @@ impl Engine {
             }
             Intent::Stopped => {}
         }
-        if self.st.parking {
-            self.shutdown = Some(Shutdown { sent: None, probed: false });
+        if self.st.parking && self.st.night != tonight {
+            self.st.parking = false;
+            self.log(LogLevel::Info, None, None, "restart_park_dropped", "server restarted after a park cut short on another night: not parking");
+        } else if self.st.parking {
+            self.shutdown = Some(Shutdown { sent: None, probed: false, wait: Some(i64::MAX) });
+            if self.run == RunState::Idle {
+                self.run = RunState::SafeParked;
+                self.reason_code = "restart_park";
+                self.reason = "parking the mount, as before the server restart".into();
+            }
             self.log(LogLevel::Warn, None, None, "restart_park", "server restarted while parking: the mount parks once KStars is online");
         }
     }
@@ -472,6 +486,9 @@ impl Engine {
             if let Some(sd) = &mut self.shutdown {
                 sd.sent = None;
                 sd.probed = false;
+                if sd.wait.is_some() {
+                    sd.wait = Some(self.now + STATES_WAIT_MS);
+                }
             }
             // Whether each rig's cap is closed, for the first sky step; its
             // changes pushed from now on (Ekos closes it for darks itself).
@@ -581,8 +598,9 @@ impl Engine {
             "start" => self.start(),
             "stop" => {
                 if !matches!(self.run, RunState::Idle | RunState::Stopped) {
-                    // A safe park goes on until the mount says Parked.
-                    let parking = self.run == RunState::SafeParked;
+                    // A safe park goes on until the mount says Parked; one
+                    // restored at boot is the user's to call off.
+                    let parking = self.run == RunState::SafeParked && self.reason_code != "restart_park";
                     self.stop_capture();
                     self.deactivate(JobStatus::Idle, true);
                     if !parking {
@@ -973,6 +991,10 @@ impl Engine {
     fn drive(&mut self, ev: Option<&Ev>) {
         self.follow_flip();
         self.drive_shutdown();
+        // A park restored at boot is over (parked, no mount, expired).
+        if self.shutdown.is_none() && self.reason_code == "restart_park" {
+            self.set_run(RunState::Stopped, "", "");
+        }
         let mut ev = ev;
         for _ in 0..16 {
             let Some((tag, res)) = self.poll(ev) else { return };
@@ -1324,7 +1346,7 @@ impl Engine {
         self.susp = None;
         self.set_run(RunState::SafeParked, code, reason);
         self.st.intent = Intent::Stopped;
-        self.shutdown = Some(Shutdown { sent: None, probed: false });
+        self.shutdown = Some(Shutdown { sent: None, probed: false, wait: None });
         self.drive_shutdown();
     }
 
@@ -1335,7 +1357,7 @@ impl Engine {
         self.st.intent = Intent::Stopped;
         self.st.active = None;
         if self.plan.settings.park_at_end && !matches!(self.world.mount_state(), "" | "Parked") {
-            self.shutdown = Some(Shutdown { sent: None, probed: false });
+            self.shutdown = Some(Shutdown { sent: None, probed: false, wait: None });
             self.drive_shutdown();
         }
     }
@@ -1344,6 +1366,10 @@ impl Engine {
     /// a rig whose mount never reports is left alone.
     fn drive_shutdown(&mut self) {
         let Some(sd) = &mut self.shutdown else { return };
+        if sd.wait.is_some() && night_of(self.now, self.cfg.utc_offset_min) != self.st.night {
+            self.shutdown = None;
+            return self.log(LogLevel::Info, None, None, "restart_park_dropped", "the night is over: the park restored at the restart is dropped");
+        }
         if !self.link_ok {
             return;
         }
@@ -1368,8 +1394,10 @@ impl Engine {
                 self.log(LogLevel::Critical, None, None, "park_retry", format!("mount not parked ({state}): parking again"));
             }
             Some(_) => {}
+            None if state.is_empty() && sd.wait.is_some_and(|t| self.now < t) => {}
             None => {
                 sd.sent = Some(self.now);
+                sd.wait = None;
                 self.ks("mount_park", json!({}));
             }
         }

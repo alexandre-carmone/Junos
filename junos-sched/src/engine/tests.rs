@@ -705,12 +705,78 @@ fn a_park_under_way_is_kept_over_a_restart() {
     let mut h2 = H::with(darks(5), Some(h.e.persisted().clone()));
     h2.now = h.now + 60_000;
     h2.online();
-    h2.ks("new_mount_state", json!({"status": "Tracking"}));
+    assert_eq!((h2.state()["run"].as_str(), h2.state()["reason_code"].as_str()), (Some("safe_parked"), Some("restart_park")));
+    // Not before get_states' answer says where the mount is.
     h2.advance(1);
+    assert!(!types(&h2.sent()).contains(&"mount_park".to_string()));
+    h2.ks("new_mount_state", json!({"status": "Tracking"}));
     assert!(types(&h2.sent()).contains(&"mount_park".to_string()));
     h2.ks("new_mount_state", json!({"status": "Parked"}));
     h2.advance(1);
     assert!(!h2.e.persisted().parking);
+    assert_eq!(h2.state()["run"], "stopped");
+}
+
+/// A run safe parked, the server restarted before the mount said Parked.
+fn restarted_while_parking(after_ms: i64) -> H {
+    let mut h = H::new(darks(5));
+    started(&mut h);
+    h.run_batch();
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.ks("new_mount_state", json!({"status": "Error"}));
+    let mut h2 = H::with(darks(5), Some(h.e.persisted().clone()));
+    h2.now = h.now + after_ms;
+    h2
+}
+
+#[test]
+fn a_restored_park_without_a_mount_status_parks_after_10_s() {
+    let mut h = restarted_while_parking(60_000);
+    h.online();
+    h.advance(9);
+    assert!(!types(&h.sent()).contains(&"mount_park".to_string()));
+    h.advance(1);
+    assert!(types(&h.sent()).contains(&"mount_park".to_string()));
+}
+
+#[test]
+fn stop_calls_off_a_restored_park() {
+    let mut h = restarted_while_parking(60_000);
+    h.input(Input::Tick);
+    assert_eq!(h.state()["run"], "safe_parked");
+    h.control("stop", None);
+    assert_eq!(h.state()["run"], "stopped");
+    h.online();
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(15);
+    assert!(!types(&h.sent()).contains(&"mount_park".to_string()));
+    assert!(!h.e.persisted().parking);
+}
+
+#[test]
+fn a_restored_park_expires_with_the_night() {
+    // Back the next afternoon: another night, no park.
+    let mut h = restarted_while_parking(18 * 3_600_000);
+    h.online();
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(15);
+    assert!(!types(&h.sent()).contains(&"mount_park".to_string()));
+    assert!(h.has_log("restart_park_dropped"));
+    assert_eq!(h.state()["run"], "idle");
+    assert!(!h.e.persisted().parking);
+
+    // Restored tonight, KStars only online after the night is over.
+    let mut h = restarted_while_parking(60_000);
+    h.input(Input::Tick);
+    assert_eq!(h.state()["run"], "safe_parked");
+    h.now += 18 * 3_600_000;
+    h.online();
+    h.ks("new_mount_state", json!({"status": "Tracking"}));
+    h.advance(15);
+    assert!(!types(&h.sent()).contains(&"mount_park".to_string()));
+    assert!(h.has_log("restart_park_dropped"));
+    assert_eq!(h.state()["run"], "stopped");
+    assert!(!h.e.persisted().parking);
 }
 
 #[test]
