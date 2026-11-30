@@ -228,8 +228,14 @@ async fn handle_browser_ws(socket: WebSocket, state: AppState) {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                         warn!("Browser lagged behind by {n} messages");
                         // junos-guider re-sends only `guider_state` on its
-                        // own: give back its other snapshots and its history.
+                        // own, and the scheduler its stickies only on
+                        // change: give them back.
                         for msg in hub.replay_guider().await {
+                            if sink.send(Message::Text(msg)).await.is_err() {
+                                return;
+                            }
+                        }
+                        for msg in hub.replay_sched().await {
                             if sink.send(Message::Text(msg)).await.is_err() {
                                 return;
                             }

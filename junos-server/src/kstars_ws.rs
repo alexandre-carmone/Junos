@@ -185,9 +185,11 @@ async fn handle_message(socket: WebSocket, hub: Hub, stack: StackWatch, sched: S
         }
     }
 
+    // The scheduler hears of the end before the slot frees up: a new
+    // session can't attach (and say so) ahead of it.
+    sched.ks_attached(false);
     clear_kstars_sender(&hub).await;
     stack.detach().await;
-    sched.ks_attached(false);
 
     hub.broadcast_text(connection_state_msg(false, None));
 

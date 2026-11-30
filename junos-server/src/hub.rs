@@ -374,6 +374,12 @@ impl ReplayCache {
         out
     }
 
+    /// The scheduler's stickies (`junos_sched_*`): sent only on change, so a
+    /// browser that lagged gets them again.
+    fn sched_snapshot(&self) -> Vec<String> {
+        self.latest_by_type.iter().filter(|(t, _)| t.starts_with(SCHED_PREFIX)).map(|(_, m)| m.clone()).collect()
+    }
+
     /// Ordered messages to replay to a newly-connected browser. Coord-bearing
     /// mount state comes after the status-only one so the client (which merges
     /// partial payloads) ends up with RA/Dec; guide history is chronological.
@@ -504,6 +510,12 @@ impl Hub {
         self.replay.lock().await.guider_snapshot()
     }
 
+    /// The scheduler's part of the replay snapshot, for a browser that
+    /// lagged.
+    pub async fn replay_sched(&self) -> Vec<String> {
+        self.replay.lock().await.sched_snapshot()
+    }
+
     /// Drop junos-guider's snapshots and history: the daemon link dropped.
     pub async fn forget_guider(&self) {
         self.replay.lock().await.forget_guider();
@@ -558,6 +570,11 @@ mod tests {
         let mut snap = types(&c.snapshot());
         snap.sort();
         assert_eq!(snap, ["junos_sched_library", "junos_sched_log", "junos_sched_plan", "junos_sched_state"]);
+        // A lagged browser gets them again, and nothing else.
+        c.capture(r#"{"type":"guider_state","payload":{"attached":true}}"#);
+        let mut lag = types(&c.sched_snapshot());
+        lag.sort();
+        assert_eq!(lag, snap);
     }
 
     #[test]
