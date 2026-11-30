@@ -511,3 +511,87 @@ fn a_job_stopped_by_its_constraints_stops_junos_guider() {
     assert!(h.has_log("condition"));
     assert!(h.calls().iter().any(|c| c.1 == "stop_capture"));
 }
+
+#[test]
+fn a_kstars_drop_while_held_restarts_the_job_from_its_first_step() {
+    let mut h = focused_guided_capture();
+    h.gdetach();
+    h.capture("Idle");
+    h.input(Input::KsAttached(false));
+    h.gstate("Stopped");
+    h.advance(60);
+    h.take();
+    h.online();
+    // The pointing is unknown after the drop: Focus first, not Guide.
+    assert_eq!(h.step_kind(), "focus");
+    assert!(types(&h.sent()).contains(&"focus_start".to_string()));
+    h.advance(300);
+    assert_eq!(job(&h)["aborts"], 0);
+}
+
+#[test]
+fn another_job_starting_keeps_the_hold() {
+    let mut p = junos_plan(vec![StepKind::Focus, StepKind::Guide, StepKind::Capture], 5, 5);
+    let mut darks = p.jobs[0].clone();
+    darks.id = "darks".into();
+    darks.target = None;
+    darks.steps = vec![Step::new(StepKind::Capture)];
+    darks.frames = vec![Frame { kind: FrameKind::Dark, exposure: 6000.0, count: 1, ..Frame::default() }];
+    p.jobs.push(darks);
+    let mut h = running(p);
+    h.ks("new_focus_state", json!({"status": "In Progress"}));
+    h.ks("new_focus_state", json!({"status": "Complete"}));
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    h.run_batch();
+    h.gdetach();
+    h.capture("Idle");
+    // The darks run meanwhile; the light job is still held.
+    assert_eq!(h.state()["active"]["job"], "darks");
+    h.run_batch();
+    h.advance(300);
+    assert_eq!(job(&h)["aborts"], 1, "its 5 min ran out");
+    assert_eq!(job(&h)["last_error"]["code"], "guider_gone");
+}
+
+#[test]
+fn a_held_job_skipped_or_deleted_is_not_charged() {
+    let mut h = focused_guided_capture();
+    h.gdetach();
+    h.capture("Idle");
+    assert_eq!(h.control("skip_job", Some("cal"))["ok"], true);
+    h.advance(300);
+    let j = job(&h);
+    assert_eq!((j["aborts"].as_u64(), j["last_error"]["code"].as_str()), (Some(0), Some("skipped")));
+    assert_eq!(h.e.persisted().consecutive_aborts, 0);
+
+    let mut h = focused_guided_capture();
+    h.gdetach();
+    h.capture("Idle");
+    let mut p = h.e.plan().clone();
+    p.jobs.clear();
+    let rev = p.rev;
+    h.input(Input::PlanSave { req: json!(1), base_rev: rev, plan: serde_json::to_value(&p).unwrap() });
+    assert_eq!(h.reply()["ok"], true);
+    h.advance(300);
+    assert!(!h.e.persisted().jobs.contains_key("cal"));
+    assert_eq!(h.e.persisted().consecutive_aborts, 0);
+}
+
+#[test]
+fn no_hold_during_a_park_and_wait() {
+    let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5);
+    p.jobs[0].steps[1].policy = Some(Policy {
+        retries: 0, on_fail: OnFail::ParkAndWait { min: 10 }, ..Policy::default_for(&StepKind::Capture)
+    });
+    let mut h = guided(p);
+    h.run_batch();
+    h.capture("Aborted");
+    h.advance(10);
+    assert!(h.has_log("park_and_wait"));
+    h.gdetach();
+    assert!(!h.has_log("guider_away"), "the job reruns from its first step anyway");
+    assert_eq!(h.state()["active"]["detail"], "parking");
+}

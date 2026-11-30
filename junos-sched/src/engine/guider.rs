@@ -463,9 +463,13 @@ impl Engine {
     }
 
     /// junos-guider going away from a running job guided by it, at its
-    /// Guide step or later (a Guide recovery included): Capture stops and
-    /// the job waits, idle, its counts kept (other jobs may run). Back
-    /// within 5 min, the job runs again from its Guide step; else it aborts.
+    /// Guide step or later (a Guide recovery included, not a park and wait):
+    /// Capture stops and the job waits, idle, its counts kept (other jobs may
+    /// run). Back within 5 min, the job runs again from its Guide step; else
+    /// it aborts. The hold goes, and the job re-enters at its first step,
+    /// when KStars leaves or Ekos goes offline meanwhile (the pointing is no
+    /// longer known), and with no abort when the job is skipped, reset or
+    /// deleted.
     pub(super) fn guider_hold(&mut self) {
         if let Some(h) = &self.ghold {
             if !matches!(self.run, RunState::Running | RunState::Waiting | RunState::Suspended) {
@@ -476,8 +480,10 @@ impl Engine {
                 if self.st.active.as_deref() == Some(id.as_str()) {
                     self.st.active = None;
                 }
+                let live = self.plan.jobs.iter().any(|j| j.id == id)
+                    && self.st.jobs.get(&id).is_none_or(|p| p.status != JobStatus::Aborted);
                 let f = Fail { class: Class::Step, code: "guider_gone", text: "junos-guider was away for 5 minutes".into() };
-                if self.count_abort_of(id.clone(), &f) && self.st.jobs.get(&id).is_some_and(|p| p.status != JobStatus::Aborted) {
+                if live && self.count_abort_of(id.clone(), &f) && self.st.jobs.get(&id).is_some_and(|p| p.status != JobStatus::Aborted) {
                     if let Some(p) = self.st.jobs.get_mut(&id) {
                         p.cooldown_until = Some(self.now + LEFT_COOLDOWN_MIN as i64 * 60_000);
                     }
@@ -495,7 +501,8 @@ impl Engine {
         }
         let first = job.steps.iter().position(|s| s.kind == StepKind::Guide).unwrap_or(0);
         let guide_recovery = matches!(&a.phase, super::Phase::Recover { list, idx, .. } if matches!(list.get(*idx), Some(Recovery::Guide { .. })));
-        if a.step < first && !guide_recovery {
+        // A park and wait reruns the job from its first step anyway.
+        if (a.step < first && !guide_recovery) || matches!(a.phase, super::Phase::ParkWait { .. }) {
             return;
         }
         let id = a.job.clone();
@@ -508,14 +515,28 @@ impl Engine {
     /// The step job `id` starts at: its Guide step when it waited for
     /// junos-guider, else the first.
     pub(super) fn held_step(&mut self, id: &str) -> usize {
-        match self.ghold.take() {
-            Some(h) if h.job == id => {
-                self.log(LogLevel::Info, Some(id), None, "guider_back", "junos-guider is back: guiding again");
-                self.active_job()
-                    .and_then(|j| j.steps.iter().position(|s| s.kind == StepKind::Guide))
-                    .unwrap_or(0)
-            }
-            _ => 0,
+        if self.ghold.as_ref().is_none_or(|h| h.job != id) {
+            return 0;
+        }
+        self.ghold = None;
+        self.log(LogLevel::Info, Some(id), None, "guider_back", "junos-guider is back: guiding again");
+        self.active_job()
+            .and_then(|j| j.steps.iter().position(|s| s.kind == StepKind::Guide))
+            .unwrap_or(0)
+    }
+
+    /// Forget the hold of job `id`, or any job's: it re-enters at its first
+    /// step.
+    pub(super) fn drop_hold(&mut self, id: Option<&str>) {
+        if self.ghold.as_ref().is_some_and(|h| id.is_none_or(|id| h.job == id)) {
+            self.ghold = None;
+        }
+    }
+
+    /// The job a hold waits for left the plan.
+    pub(super) fn prune_hold(&mut self) {
+        if self.ghold.as_ref().is_some_and(|h| !self.plan.jobs.iter().any(|j| j.id == h.job)) {
+            self.ghold = None;
         }
     }
 

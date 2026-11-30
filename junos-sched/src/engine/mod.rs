@@ -479,7 +479,11 @@ impl Engine {
                     self.log(LogLevel::Info, None, None, "link_back", "KStars is back: the run goes on");
                 }
             }
-        } else if matches!(self.run, RunState::Running | RunState::Waiting) {
+        } else {
+            // Where the mount points is not known any more.
+            self.drop_hold(None);
+        }
+        if !ok && matches!(self.run, RunState::Running | RunState::Waiting) {
             self.deactivate(JobStatus::Idle, false);
             self.susp = Some(Suspension { since: self.now, prev: RunState::Running, restart: false, alerted: false });
             self.run = RunState::Suspended;
@@ -706,6 +710,8 @@ impl Engine {
                 self.log(LogLevel::Info, Some(id), None, "skip_job", "job skipped for tonight");
             }
         }
+        // A job waiting for junos-guider waits no more.
+        self.drop_hold(Some(id));
         self.dirty = true;
         vec![]
     }
@@ -766,6 +772,7 @@ impl Engine {
         if prune {
             let ids: BTreeSet<&str> = self.plan.jobs.iter().map(|j| j.id.as_str()).collect();
             self.st.jobs.retain(|id, _| id == FILLER || ids.contains(id.as_str()));
+            self.prune_hold();
         }
         // A Library job's rows are made when it starts.
         for job in self.plan.jobs.iter().filter(|j| j.kind == JobKind::Normal) {
