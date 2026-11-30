@@ -129,7 +129,7 @@ pub fn LibrarySheet(library: RwSignal<Value>, ctl: Ctl, on_close: Callback<()>, 
     // Rescan: busy until its reply.
     let scan = Pending::new(ctl, Callback::new(|()| {}));
     let scanning = move || scan.req.with(Option::is_some) && scan.error(tr()).is_none();
-    let on_rescan = move |_| scan.track(ctl.request("junos_sched_library", json!({ "action": "rescan" })));
+    let on_rescan = move |_| scan.track(Some(ctl.request("junos_sched_library", json!({ "action": "rescan" }))));
 
     let add = Pending::new(ctl, on_close);
     let has_job = move || ctl.plan().jobs.iter().any(|j| j.kind == JobKind::Library);

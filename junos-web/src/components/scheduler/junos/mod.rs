@@ -63,16 +63,26 @@ pub(super) struct Ctl {
     last: RwSignal<Option<String>>,
     /// The plan save waiting for its reply, and when it went.
     saving: RwSignal<Option<(String, f64)>>,
+    /// The save in flight that held back the last one; cleared by the next
+    /// request.
+    blocked: RwSignal<Option<String>>,
 }
 
 impl Ctl {
     fn new(send: SendCmd, junos: JunosSchedSignals) -> Self {
-        Self { send: StoredValue::new(send), junos, last: RwSignal::new(None), saving: RwSignal::new(None) }
+        Self {
+            send: StoredValue::new(send),
+            junos,
+            last: RwSignal::new(None),
+            saving: RwSignal::new(None),
+            blocked: RwSignal::new(None),
+        }
     }
 
     fn request(&self, ty: &str, payload: Value) -> String {
         let req = self.send.with_value(|s| sched_cmd(s, ty, payload));
         self.last.set(Some(req.clone()));
+        self.blocked.set(None);
         req
     }
 
@@ -102,20 +112,27 @@ impl Ctl {
     }
 
     /// `junos_sched_plan_save` from the plan's own `rev`; returns the `req`.
-    /// While an earlier save waits for its reply, nothing is sent and its
-    /// `req` comes back: this one would build on the same revision and be
-    /// refused (the server sends the new plan before the reply).
-    pub fn save(&self, plan: &Plan) -> String {
+    /// While an earlier save waits for its reply, nothing is sent and `None`
+    /// comes back (`blocked` names that save): this one would build on the
+    /// same revision and be refused (the server sends the new plan before
+    /// the reply).
+    pub fn save(&self, plan: &Plan) -> Option<String> {
         let now = js_sys::Date::now();
         if let Some((req, at)) = self.saving.get_untracked() {
             if now - at < SAVE_WAIT_MS && sched_reply(self.junos.replies, &req).is_none() {
-                return req;
+                self.blocked.set(Some(req));
+                return None;
             }
         }
         let value = serde_json::to_value(plan).unwrap_or(Value::Null);
         let req = self.request("junos_sched_plan_save", json!({ "base_rev": plan.rev, "plan": value }));
         self.saving.set(Some((req.clone(), now)));
-        req
+        Some(req)
+    }
+
+    /// The save in flight that held one back, while it still waits.
+    fn waiting(&self, blocked: Option<String>) -> bool {
+        blocked.is_some_and(|req| sched_reply(self.junos.replies, &req).is_none())
     }
 
     /// The errors of `req`'s reply, once it has come and said no.
@@ -134,11 +151,13 @@ impl Ctl {
 }
 
 /// A sheet's save: its `req`, the reply's errors, and `on_ok` once the server
-/// took it.
+/// took it — this sheet's own request, never another one's.
 #[derive(Clone, Copy)]
 pub(super) struct Pending {
     ctl: Ctl,
     req: RwSignal<Option<String>>,
+    /// Another save in flight held this one back: "try again" while it waits.
+    blocked: RwSignal<Option<String>>,
 }
 
 impl Pending {
@@ -152,14 +171,25 @@ impl Pending {
                 on_ok.run(());
             }
         });
-        Self { ctl, req }
+        Self { ctl, req, blocked: RwSignal::new(None) }
     }
 
-    pub fn track(&self, req: String) {
-        self.req.set(Some(req));
+    /// The request just sent; `None` (a save held back) leaves the one
+    /// tracked before, if any.
+    pub fn track(&self, req: Option<String>) {
+        match req {
+            Some(r) => {
+                self.req.set(Some(r));
+                self.blocked.set(None);
+            }
+            None => self.blocked.set(self.ctl.blocked.get_untracked()),
+        }
     }
 
     pub fn error(&self, tr: &'static Translations) -> Option<String> {
+        if self.ctl.waiting(self.blocked.get()) {
+            return Some(tr.jsched_save_busy.to_string());
+        }
         self.req.with(|r| r.as_deref().and_then(|r| self.ctl.refusal(r, tr)))
     }
 }
@@ -285,10 +315,17 @@ pub fn JunosScheduler(
     let latest = move || junos.log.with(|l| {
         l.as_array().and_then(|v| v.last()).and_then(|x| x["text"].as_str()).unwrap_or_default().to_string()
     });
-    // The last request's refusal, while no sheet shows its own.
+    // The last request's refusal, or a card's edit held back by a save in
+    // flight, while no sheet shows its own.
     let outcome = move || {
         let open = editor_open.get() || rigs_open.get() || settings_open.get() || library_open.get();
-        ctl.last.get().filter(|_| !open).and_then(|req| ctl.refusal(&req, tr()))
+        if open {
+            return None;
+        }
+        if ctl.waiting(ctl.blocked.get()) {
+            return Some(tr().jsched_save_busy.to_string());
+        }
+        ctl.last.get().and_then(|req| ctl.refusal(&req, tr()))
     };
 
     view! {

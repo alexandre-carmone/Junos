@@ -2187,5 +2187,6 @@
   "jsched_reset_active": "The job is running: stop or skip it before resetting it",
   "jsched_unskip_job": "Put back",
   "jsched_unskip_hint": "Back in tonight's run, its counts kept",
-  "jsched_enabled_active_hint": "Unticking it stops this job; the run goes on with the others"
+  "jsched_enabled_active_hint": "Unticking it stops this job; the run goes on with the others",
+  "jsched_save_busy": "Another save is in progress: try again once it is done"
 }

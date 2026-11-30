@@ -2277,5 +2277,6 @@
   "jsched_reset_active": "Le travail est en cours : l'arrêter ou le passer avant de le réinitialiser",
   "jsched_unskip_job": "Remettre",
   "jsched_unskip_hint": "Le remettre dans la nuit, ses comptes conservés",
-  "jsched_enabled_active_hint": "Le décocher arrête ce travail ; la nuit continue avec les autres"
+  "jsched_enabled_active_hint": "Le décocher arrête ce travail ; la nuit continue avec les autres",
+  "jsched_save_busy": "Un autre enregistrement est en cours : réessayer une fois terminé"
 }

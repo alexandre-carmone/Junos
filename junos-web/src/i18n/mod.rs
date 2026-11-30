@@ -489,6 +489,7 @@ translations! {
     jsched_lib_old, jsched_lib_sets, jsched_lib_empty, jsched_lib_hint, jsched_lib_add_job, jsched_lib_update_job,
     // Scheduler › Junos mode: job card actions
     jsched_reset_confirm, jsched_reset_active, jsched_unskip_job, jsched_unskip_hint, jsched_enabled_active_hint,
+    jsched_save_busy,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────
