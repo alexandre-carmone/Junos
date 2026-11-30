@@ -1,0 +1,229 @@
+//! Guiding with junos-guider directly against a scripted daemon: the Guide
+//! step's calls, replies and events.
+
+use serde_json::{json, Value};
+
+use super::tests::{count_of, job, plan, H};
+use super::*;
+use crate::model::{Frame, FrameKind, Guider, Settle, Step, Target};
+
+/// A light job of `count` frames on a junos-guider rig dithering every
+/// `every` frames.
+fn junos_plan(kinds: Vec<StepKind>, count: u32, every: u32) -> Plan {
+    let frames = vec![Frame { kind: FrameKind::Light, exposure: 10.0, count, ..Frame::default() }];
+    let mut p = plan(frames, kinds.into_iter().map(Step::new).collect());
+    p.jobs[0].target = Some(Target { name: "M 31".into(), ra_h: 0.712, dec_deg: 41.27, pa_deg: None });
+    p.rigs[0].guider = Guider::Junos { dither_every: every, pixels: 4.0, ra_only: true, settle: Settle::default() };
+    p
+}
+
+/// A junos-guider call: (id, method, params).
+type Call = (String, String, Value);
+
+impl H {
+    fn gstate(&mut self, app: &str) {
+        self.input(Input::Guider(json!({"type": "guider_state", "payload": {"attached": true, "app_state": app}}).to_string()));
+    }
+    fn gev(&mut self, name: &str, extra: Value) {
+        let mut p = json!({"Event": name, "Timestamp": 1.0});
+        if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+            p.extend(e.clone());
+        }
+        self.input(Input::Guider(json!({"type": "guider_event", "payload": p}).to_string()));
+    }
+    fn settled(&mut self) {
+        self.gev("SettleDone", json!({"Status": 0, "TotalFrames": 3, "DroppedFrames": 0}));
+    }
+    fn gok(&mut self, id: &str) {
+        self.input(Input::GuiderReply { id: id.into(), result: Some(json!(0)), error: None });
+    }
+    fn gerr(&mut self, id: &str, code: i64, message: &str) {
+        self.input(Input::GuiderReply { id: id.into(), result: None, error: Some(json!({"code": code, "message": message})) });
+    }
+    /// The junos-guider calls since the last take (the rest is dropped).
+    fn calls(&mut self) -> Vec<Call> {
+        self.take().into_iter().filter_map(|o| match o {
+            Out::GuiderRpc { id, method, params } => Some((id, method, params)),
+            _ => None,
+        }).collect()
+    }
+    /// The one call since the last take, which must be `method`; its id.
+    fn call(&mut self, method: &str) -> (String, Value) {
+        let calls = self.calls();
+        assert_eq!(calls.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), vec![method], "{calls:?}");
+        let (id, _, params) = calls.into_iter().next().unwrap();
+        (id, params)
+    }
+    fn has_log(&self, code: &str) -> bool {
+        self.e.persisted().log.iter().any(|l| l.code == code)
+    }
+    fn step_kind(&self) -> Value {
+        self.state()["active"]["kind"].clone()
+    }
+    fn start_run(&mut self) {
+        self.take();
+        assert_eq!(self.control("start", None)["ok"], true);
+    }
+}
+
+/// Online, junos-guider attached and stopped, the run started on `p`.
+fn running(p: Plan) -> H {
+    let mut h = H::new(p);
+    h.online();
+    h.gstate("Stopped");
+    h.start_run();
+    h
+}
+
+#[test]
+fn guide_then_capture_with_junos_guider() {
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 2));
+    let (id, params) = h.call("guide");
+    assert!(id.starts_with('s'));
+    assert_eq!(params, json!({"settle": {"pixels": 1.5, "time": 10, "timeout": 60}, "recalibrate": false}));
+    h.gok(&id);
+    h.gstate("Calibrating");
+    assert_eq!(h.step_kind(), "guide");
+    assert_eq!(h.state()["active"]["status"], "Calibrating");
+    h.gstate("Guiding");
+    h.gev("SettleDone", json!({"Status": 1, "Error": "timed-out waiting for guider to settle"}));
+    assert!(h.has_log("settle_failed"));
+    assert_eq!(h.state()["active"]["attempt"], 2);
+    h.take();
+    h.advance(10);
+    let (id, params) = h.call("guide");
+    assert_eq!(params["recalibrate"], false);
+    // A SettleDone before the reply is not this call's.
+    h.settled();
+    assert_eq!(h.step_kind(), "guide");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.step_kind(), "capture");
+    // Capture neither dithers nor watches the drift: junos-guider does.
+    let xml = h.run_batch();
+    assert_eq!(count_of(&xml), 2);
+    assert!(xml.contains("<GuideDitherPerJob>-1</GuideDitherPerJob>"));
+    assert!(xml.contains("<GuideDeviation enabled='false'>") && xml.contains("<GuideStartDeviation enabled='false'>"));
+}
+
+#[test]
+fn a_failed_calibration_is_stopped_then_retried_with_a_recalibration() {
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.gev("CalibrationFailed", json!({"Mount": "Mount", "Reason": "star did not move enough"}));
+    // No SettleDone will come: the step stops the daemon itself.
+    h.call("stop_capture");
+    assert!(h.has_log("calibration_failed"));
+    h.advance(10);
+    let (id, params) = h.call("guide");
+    assert_eq!(params["recalibrate"], false);
+    h.gok(&id);
+    h.gev("CalibrationFailed", json!({"Mount": "Mount", "Reason": "again"}));
+    h.call("stop_capture");
+    // Before the last retry: Guide{recalibrate} first.
+    h.advance(20);
+    let (id, params) = h.call("guide");
+    assert_eq!(params["recalibrate"], true);
+    assert_eq!(h.state()["active"]["recovering"], true);
+    h.gok(&id);
+    // The `GuidingStopped` of our stop is no loss.
+    h.gev("GuidingStopped", json!({}));
+    h.settled();
+    let (id, params) = h.call("guide");
+    assert_eq!(params["recalibrate"], false);
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.step_kind(), "capture");
+}
+
+#[test]
+fn unconnected_gear_is_connected_and_a_busy_guider_stopped_once() {
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "all equipment must be connected first");
+    let (id, params) = h.call("set_connected");
+    assert_eq!(params, json!({"connected": true}));
+    assert_eq!(h.state()["active"]["detail"], "guider_connecting");
+    h.advance(120);
+    h.gok(&id);
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "Cannot initiate guide while dither is in progress");
+    let (id, _) = h.call("stop_capture");
+    h.gok(&id);
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.settled();
+    assert_eq!(h.step_kind(), "capture");
+
+    // Asked once each: the second refusal fails the attempt.
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "all equipment must be connected first");
+    let (id, _) = h.call("set_connected");
+    h.gok(&id);
+    let (id, _) = h.call("guide");
+    h.gerr(&id, 1, "all equipment must be connected first");
+    assert!(h.has_log("guide_refused"));
+    assert_eq!(h.state()["active"]["attempt"], 2);
+
+    // The relay answering for an absent daemon is a link failure.
+    let mut h = running(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    let (id, _) = h.call("guide");
+    h.gerr(&id, -32603, "junos-guider is not answering");
+    assert!(h.has_log("guider_link"));
+}
+
+#[test]
+fn a_guide_that_never_settles_times_out() {
+    let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1);
+    p.jobs[0].steps[0].policy = Some(Policy { retries: 0, timeout_s: 0, ..Policy::default_for(&StepKind::Guide) });
+    let mut h = running(p);
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    // settle.timeout (60 s) + 600 s.
+    h.advance(659);
+    assert_eq!(h.step_kind(), "guide");
+    h.take();
+    h.advance(1);
+    assert!(h.has_log("timeout") && h.has_log("job_cooldown"));
+    // Leaving stops the guide under way.
+    assert!(h.calls().iter().any(|c| c.1 == "stop_capture"));
+}
+
+#[test]
+fn a_connected_ekos_guide_refuses_the_job() {
+    let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    h.online();
+    h.gstate("Stopped");
+    h.ks("new_guide_state", json!({"status": "Connected"}));
+    h.start_run();
+    assert!(h.calls().is_empty());
+    assert_eq!(job(&h)["status"], "error");
+    assert_eq!(job(&h)["last_error"]["code"], "ekos_guiding");
+    assert!(h.e.persisted().alerts.iter().any(|a| a.text.contains("Ekos' Guide module")));
+
+    // Disconnected is fine.
+    let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    h.online();
+    h.gstate("Stopped");
+    h.ks("new_guide_state", json!({"status": "Disconnected"}));
+    h.start_run();
+    h.call("guide");
+}
+
+#[test]
+fn a_slew_stops_junos_guider_not_ekos() {
+    let mut h = H::new(junos_plan(vec![StepKind::Track, StepKind::Capture], 2, 1));
+    h.online();
+    h.gstate("Guiding");
+    h.mount("Tracking");
+    h.start_run();
+    let outs = h.take();
+    let ks: Vec<String> = outs.iter().filter_map(|o| match o {
+        Out::Ks(t) => Some(serde_json::from_str::<Value>(t).unwrap()["type"].as_str().unwrap().to_string()),
+        _ => None,
+    }).collect();
+    assert!(ks.contains(&"mount_goto_rade".to_string()) && !ks.contains(&"guide_stop".to_string()), "{ks:?}");
+    assert!(outs.iter().any(|o| matches!(o, Out::GuiderRpc { method, .. } if method == "stop_capture")));
+}

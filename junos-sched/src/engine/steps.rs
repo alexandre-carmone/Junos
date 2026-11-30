@@ -3,7 +3,8 @@
 //! step only answers [`Res`].
 //!
 //! Wait, Park, Unpark and OpenCap are here, Capture in `capture.rs`, Track,
-//! Align, Focus and Guide in `sky.rs`. Align, Focus, Guide and a light
+//! Align, Focus and Guide in `sky.rs`, Guide with junos-guider in
+//! `guider.rs`. Align, Focus, Guide and a light
 //! Capture open the rig's dust cap first when KStars says it is closed (a
 //! flats batch leaves it so, CLAUDE.md pitfall 11).
 //!
@@ -15,6 +16,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::capture::CaptureRun;
+use super::guider::{junos, JunosGuideRun};
 use super::sky::{AlignRun, FocusRun, GuideRun, TrackRun};
 use super::world::{Ev, World};
 use super::Out;
@@ -94,6 +96,8 @@ pub struct Cx<'a> {
     pub guide_lost: Option<i64>,
     /// A browser sent a stop moments ago (`Input::UserStop`).
     pub user_stop:  bool,
+    /// The last junos-guider call id's number (`Cx::rpc`, guider.rs).
+    pub rpc_seq:    &'a mut u64,
 }
 
 impl Cx<'_> {
@@ -156,6 +160,7 @@ impl Sky {
         match self {
             Sky::Align => StepRun::Align(AlignRun::start(cx)),
             Sky::Focus => StepRun::Focus(FocusRun::start(cx)),
+            Sky::Guide { recal } if junos(cx.rig) => StepRun::JunosGuide(JunosGuideRun::start(cx, recal)),
             Sky::Guide { recal } => StepRun::Guide(GuideRun::start(cx, recal)),
             Sky::Capture => StepRun::Capture(CaptureRun::start(cx)),
         }
@@ -198,6 +203,8 @@ pub enum StepRun {
     Align(AlignRun),
     Focus(FocusRun),
     Guide(GuideRun),
+    /// Guide with junos-guider (guider.rs).
+    JunosGuide(JunosGuideRun),
     /// The cap opening before a sky step.
     Opening(CapRun, Sky),
 }
@@ -240,6 +247,7 @@ impl StepRun {
             StepRun::Align(a) => a.on(cx, ev),
             StepRun::Focus(f) => f.on(cx, ev),
             StepRun::Guide(g) => g.on(cx, ev),
+            StepRun::JunosGuide(g) => g.on(cx, ev),
             StepRun::Opening(cap, sky) => match cap.on(cx, ev) {
                 Res::Done => {
                     *self = sky.run(cx);
@@ -263,6 +271,7 @@ impl StepRun {
             StepRun::Align(a) => a.abandon(cx),
             StepRun::Focus(f) => f.abandon(cx),
             StepRun::Guide(g) => g.abandon(cx),
+            StepRun::JunosGuide(g) => g.abandon(cx),
             _ => {}
         }
     }
@@ -279,6 +288,7 @@ impl StepRun {
             StepRun::Align(a) => a.detail(world),
             StepRun::Focus(_) => ("focus", world.focus.clone()),
             StepRun::Guide(g) => g.detail(world),
+            StepRun::JunosGuide(g) => g.detail(world),
         }
     }
 
@@ -311,6 +321,10 @@ pub struct MountRun {
 impl MountRun {
     pub fn start(park: bool, cx: &mut Cx) -> MountRun {
         let run = MountRun { park, accept: Accept::new(cx.now), first: cx.world.mount.clone(), moved: false };
+        // junos-guider would guide on through the park.
+        if park && junos(cx.rig) && super::guider::guider_busy(cx.world) {
+            cx.stop_guider();
+        }
         if !run.reached(cx.world) {
             cx.ks(if park { "mount_park" } else { "mount_unpark" }, json!({}));
         }

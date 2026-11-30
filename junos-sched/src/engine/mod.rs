@@ -46,11 +46,14 @@ pub mod persist;
 pub mod world;
 
 mod capture;
+mod guider;
 mod select;
 mod sky;
 mod steps;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_guider;
 #[cfg(test)]
 mod tests_night;
 #[cfg(test)]
@@ -96,7 +99,7 @@ pub enum Input {
     /// The KStars message session opened or closed.
     KsAttached(bool),
     /// junos-guider text, raw: `guider_event`, `guider_state` (only its link
-    /// and app state are read so far).
+    /// and app state are read).
     Guider(String),
     /// The reply to an `Out::GuiderRpc`: `result` or `error` (`{code,
     /// message}`), as `guider_rpc_result` carries them.
@@ -233,6 +236,8 @@ pub struct Engine {
     force_pub:  bool,
     last_state: String,
     last_pub:   i64,
+    /// The last junos-guider call id's number (guider.rs).
+    rpc_seq:    u64,
 }
 
 impl Engine {
@@ -273,6 +278,7 @@ impl Engine {
             force_pub: true,
             last_state: String::new(),
             last_pub: i64::MIN,
+            rpc_seq: 0,
         };
         // A plan that failed to load is empty: its jobs' progress stays.
         e.plan_changed(false);
@@ -357,9 +363,8 @@ impl Engine {
                 }
                 self.link_changed();
             }
-            Input::Guider(text) => self.world.apply_guider(&text),
-            // No step calls junos-guider yet.
-            Input::GuiderReply { .. } => {}
+            Input::Guider(text) => self.guider_input(&text),
+            Input::GuiderReply { id, result, error } => self.on_event(Ev::GuiderReply { id, result, error }),
             Input::Control { req, action, job, id } => self.control(req, &action, job.as_deref(), id),
             Input::PlanSave { req, base_rev, plan } => self.plan_save(req, base_rev, plan),
             Input::UserStop(ty) => {
@@ -711,6 +716,9 @@ impl Engine {
     }
 
     fn start_job(&mut self, id: &str) {
+        if self.ekos_guides_too(id) {
+            return;
+        }
         self.set_run(RunState::Running, "", "");
         self.st.active = Some(id.to_string());
         if let Some(p) = self.st.jobs.get_mut(id) {
@@ -763,6 +771,7 @@ impl Engine {
                 good_batch: &mut self.good_batch,
                 guide_lost: self.guide_lost,
                 user_stop: self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS),
+                rpc_seq: &mut self.rpc_seq,
             };
             let r = f(&mut cx, a);
             (r, a.job.clone(), a.step)
@@ -1115,9 +1124,10 @@ impl Engine {
     }
 
     /// Stop everything the run may have left going on the sky: capture,
-    /// align, focus and guiding.
+    /// align, focus and guiding (Ekos' and junos-guider's).
     fn stop_all(&mut self) {
         self.stop_capture();
+        self.stop_guider();
         if self.world.align_busy() {
             self.stop_module("align", "align_stop");
         }

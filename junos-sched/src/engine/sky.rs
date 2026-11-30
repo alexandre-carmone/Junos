@@ -28,7 +28,6 @@ use serde_json::json;
 use super::steps::{Accept, Cx, Fail, MountRun, Res};
 use super::world::{Ev, World};
 use crate::astro::coords::J2000;
-use crate::model::Guider;
 
 /// Within this of the target, degrees, the mount is there.
 const NEAR_DEG: f64 = 0.5;
@@ -72,8 +71,8 @@ fn no_target() -> Res {
 // ── Track ──────────────────────────────────────────────────────────────
 
 /// Slew to the target and track, then let the mount settle 3 s. Guiding
-/// stops first (a slew aborts it anyway, guide.cpp:1942); a parked mount is
-/// unparked inline.
+/// stops first (a slew aborts Ekos' anyway, guide.cpp:1942; junos-guider's
+/// through `stop_capture`); a parked mount is unparked inline.
 pub struct TrackRun {
     target:  Option<(f64, f64)>,
     unpark:  Option<MountRun>,
@@ -96,9 +95,7 @@ impl TrackRun {
         if run.target.is_none() {
             return run;
         }
-        if cx.world.guide_busy() {
-            cx.stop("guide", "guide_stop");
-        }
+        cx.stop_guiding();
         if cx.world.mount_state() == "Parked" {
             run.unpark = Some(MountRun::start(false, cx));
         } else {
@@ -382,9 +379,7 @@ pub struct GuideRun {
 impl GuideRun {
     pub fn start(cx: &mut Cx, recal: bool) -> GuideRun {
         let mut run = GuideRun { recal, phase: GuidePhase::Started, accept: Accept::new(cx.now), seen: false, last: cx.now };
-        if matches!(cx.rig.map(|r| &r.guider), Some(Guider::Junos { .. })) {
-            run.phase = GuidePhase::Over(Fail::config("not_implemented", "guiding with junos-guider directly comes later (M3)"));
-        } else if cx.world.guide == "Guiding" && !recal {
+        if cx.world.guide == "Guiding" && !recal {
             run.phase = GuidePhase::Over(Res::Done);
         } else if cx.world.mount_state() == "Parked" {
             run.phase = GuidePhase::Over(Fail::step("mount_parked", "the mount is parked: Ekos can't guide"));

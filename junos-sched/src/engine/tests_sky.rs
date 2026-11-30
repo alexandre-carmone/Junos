@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use super::tests::{count_of, job, plan, types, H};
 use super::*;
-use crate::model::{Frame, FrameKind, Guider, Step, Target};
+use crate::model::{Frame, FrameKind, Step, Target};
 
 /// M 31, J2000.
 const RA_H: f64 = 0.712;
@@ -274,21 +274,13 @@ fn guide_calibration_errors_then_guiding() {
 }
 
 #[test]
-fn guide_refuses_a_parked_mount_and_junos_guider() {
+fn guide_refuses_a_parked_mount() {
     let mut h = H::new(light(vec![StepKind::Guide, StepKind::Capture], 2));
     h.online();
     h.mount("Parked");
     h.go();
     assert!(!types(&h.sent()).contains(&"guide_start".to_string()));
     assert!(h.logged("mount_parked"));
-
-    let mut p = light(vec![StepKind::Guide, StepKind::Capture], 2);
-    p.rigs[0].guider = Guider::Junos { dither_every: 1, pixels: 3.0, ra_only: false, settle: Default::default() };
-    let mut h = H::new(p);
-    h.online();
-    h.go();
-    assert_eq!(job(&h)["status"], "error");
-    assert_eq!(job(&h)["last_error"]["code"], "not_implemented");
 }
 
 /// A light job guiding then capturing 5 frames, 2 shot.

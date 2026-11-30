@@ -69,6 +69,12 @@ pub enum Ev {
     Site,
     /// An `artificial_horizon_get` reply.
     Horizon,
+    /// A junos-guider `guider_event`: the PHD2 event's name and payload.
+    GuiderEvent { name: String, payload: Value },
+    /// junos-guider's link or app state changed.
+    GuiderState,
+    /// The reply to an `Out::GuiderRpc`.
+    GuiderReply { id: String, result: Option<Value>, error: Option<Value> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,16 +140,27 @@ impl World {
     }
 
     /// junos-guider text: a `guider_state` snapshot (the link's detach is a
-    /// synthetic `{attached:false}`); its events are not read yet.
-    pub fn apply_guider(&mut self, text: &str) {
-        if !text.contains("guider_state") {
-            return;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(text) else { return };
-        if v["type"] == "guider_state" {
-            let p = &v["payload"];
-            self.guider = p["attached"].as_bool().unwrap_or(false);
-            self.guider_app = if self.guider { p["app_state"].as_str().unwrap_or_default().to_string() } else { String::new() };
+    /// synthetic `{attached:false}`; `GuiderState` only when the link or the
+    /// app state changed) or a `guider_event`.
+    pub fn apply_guider(&mut self, text: &str) -> Vec<Ev> {
+        let Ok(v) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+        let p = &v["payload"];
+        match v["type"].as_str() {
+            Some("guider_state") => {
+                let attached = p["attached"].as_bool().unwrap_or(false);
+                let app = if attached { p["app_state"].as_str().unwrap_or_default().to_string() } else { String::new() };
+                if attached == self.guider && app == self.guider_app {
+                    return Vec::new();
+                }
+                self.guider = attached;
+                self.guider_app = app;
+                vec![Ev::GuiderState]
+            }
+            Some("guider_event") => match p["Event"].as_str() {
+                Some(name) => vec![Ev::GuiderEvent { name: name.to_string(), payload: p.clone() }],
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 
@@ -353,10 +370,14 @@ mod tests {
     #[test]
     fn guider_state_gives_the_link_and_app_state() {
         let mut w = World::default();
-        w.apply_guider(r#"{"type":"guider_state","payload":{"attached":true,"app_state":"Guiding","port":4400}}"#);
+        assert_eq!(w.apply_guider(r#"{"type":"guider_state","payload":{"attached":true,"app_state":"Guiding","port":4400}}"#),
+                   vec![Ev::GuiderState]);
         assert_eq!((w.guider, w.guider_app.as_str()), (true, "Guiding"));
-        // Events are not read; a KStars session change keeps the guider's.
-        w.apply_guider(r#"{"type":"guider_event","payload":{"Event":"GuidingStopped"}}"#);
+        // The same state again changes nothing.
+        assert!(w.apply_guider(r#"{"type":"guider_state","payload":{"attached":true,"app_state":"Guiding","port":4401}}"#).is_empty());
+        let evs = w.apply_guider(r#"{"type":"guider_event","payload":{"Event":"GuidingStopped","Timestamp":1.5}}"#);
+        assert!(matches!(&evs[..], [Ev::GuiderEvent { name, .. }] if name == "GuidingStopped"));
+        // A KStars session change keeps the guider's.
         w.set_attached(true);
         assert_eq!((w.guider, w.guider_app.as_str()), (true, "Guiding"));
         w.apply_guider(r#"{"type":"guider_state","payload":{"attached":false}}"#);
