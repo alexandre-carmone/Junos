@@ -18,7 +18,8 @@
 //!   the session's end is what suspends the run (`ks_attached(false)`);
 //! - a batch `.esq` and `plan.json` / `state.json` are written atomically
 //!   under `~/.junos-scheduler/` (the `.esq` before the command that loads
-//!   it);
+//!   it). A batch that can't be written is not loaded — KStars would run
+//!   the last file there — and the engine gets a refused load instead;
 //! - a message for the browsers is folded into the hub's replay (the
 //!   `junos_sched_*` stickies) and broadcast. `junos_sched_reply` goes to
 //!   every browser: it carries the request's `req`, and a browser keeps only
@@ -35,7 +36,7 @@ use std::time::Duration;
 use junos_sched::engine::{Engine, EngineCfg, Input, LogLevel, Out, PersistFile, Persisted, World};
 use junos_sched::model::Plan;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -252,9 +253,22 @@ async fn run(mut engine: Engine, mut library: Library, mut rx: mpsc::UnboundedRe
                 LogLevel::Error | LogLevel::Critical => error!(job, code = line.code, "scheduler: {}", line.text),
             }
         }
+        let mut unwritten: Option<String> = None;
         for out in outs {
             match out {
                 Out::LibraryRescan => library.scan(None, engine.plan(), &tx),
+                Out::WriteFile { path, contents } => {
+                    if let Err(e) = write_atomic(Path::new(&path), contents.as_bytes(), false) {
+                        error!("Scheduler: cannot write {path}: {e}");
+                        unwritten = Some(path);
+                    }
+                }
+                // The load that follows the batch file.
+                Out::Ks(text) if unwritten.is_some() && text.contains("capture_load_sequence_file") => {
+                    let path = unwritten.take();
+                    let reply = json!({"type": "capture_load_sequence_file", "payload": {"result": false, "path": path}});
+                    let _ = tx.send(Msg::Engine(Input::Ks(reply.to_string())));
+                }
                 out => execute(&hub, &guider, &dir, out).await,
             }
         }
@@ -269,11 +283,6 @@ async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
             Ok(false) => debug!("Scheduler command dropped: no KStars session"),
             Err(_) => warn!("Scheduler command dropped: KStars is not reading"),
         },
-        Out::WriteFile { path, contents } => {
-            if let Err(e) = write_atomic(Path::new(&path), contents.as_bytes(), false) {
-                error!("Scheduler: cannot write {path}: {e}");
-            }
-        }
         Out::Persist { file, json } => {
             let path = dir.join(match file {
                 PersistFile::Plan => "plan.json",
@@ -287,8 +296,8 @@ async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
             hub.capture(&text).await;
             hub.broadcast_text(text);
         }
-        // `run` scans the library itself.
-        Out::LibraryRescan => {}
+        // `run` scans the library and writes the batch files itself.
+        Out::LibraryRescan | Out::WriteFile { .. } => {}
     }
 }
 
@@ -296,7 +305,6 @@ async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
 mod tests {
     use super::*;
     use crate::hub::Outbound;
-    use serde_json::json;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -413,6 +421,39 @@ mod tests {
         assert_eq!(saved.jobs["darks"].done, vec![2]);
         let plan: Plan = serde_json::from_str(&std::fs::read_to_string(dir.join("plan.json")).unwrap()).unwrap();
         assert_eq!(plan.rev, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_cannot_be_written_is_not_loaded() {
+        let dir = temp_dir("unwritable");
+        std::fs::create_dir_all(&dir).unwrap();
+        // `esq` is a file: no batch can be written under it.
+        std::fs::write(dir.join("esq"), "").unwrap();
+        let hub = Hub::new();
+        let (ks_tx, mut ks_rx) = mpsc::channel(64);
+        *hub.kstars_msg_tx.lock().await = Some(ks_tx);
+        let mut browser = hub.subscribe();
+        let (sched, inbox) = inbox();
+        let guider = GuiderLink::spawn(hub.clone(), "ws://127.0.0.1:1".into(), Some(sched.clone()));
+        spawn(hub.clone(), dir.clone(), dir.join("captures"), guider, inbox);
+
+        let plan = json!({
+            "rigs": [{"profile": "Sim", "camera": "CCD Simulator"}],
+            "jobs": [{"id": "darks", "rig": "Sim", "steps": [{"kind": {"type": "capture"}}],
+                      "frames": [{"kind": "dark", "exposure": 1, "count": 2}]}]});
+        sched.from_browser(&msg("junos_sched_plan_save", json!({"req": "s", "base_rev": 0, "plan": plan})));
+        browser_until(&mut browser, "junos_sched_reply", |p| p["req"] == "s").await;
+        sched.ks_attached(true);
+        sched.observe(&msg("new_connection_state", json!({"connected": true, "online": true})));
+        sched.observe(&msg("get_profiles", json!({"selectedProfile": "Sim", "profiles": []})));
+        sched.observe(&msg("new_capture_state", json!({"status": "Idle"})));
+        sched.from_browser(&msg("junos_sched_control", json!({"req": "go", "action": "start"})));
+        let s = browser_until(&mut browser, "junos_sched_state", |p| p["jobs"][0]["status"] == "error").await;
+        assert_eq!(s["jobs"][0]["last_error"]["code"], "load_failed");
+        while let Ok(text) = ks_rx.try_recv() {
+            assert!(!text.contains("capture_load_sequence_file"), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

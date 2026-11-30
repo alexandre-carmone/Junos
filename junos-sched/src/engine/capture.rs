@@ -262,7 +262,7 @@ impl CaptureRun {
                         self.phase = Phase::Starting(Accept::new(cx.now));
                         Res::Pending
                     } else {
-                        Fail::config("load_failed", format!("KStars refused the sequence {}", self.path))
+                        Fail::config("load_failed", format!("the sequence {} was not loaded (refused by KStars, or not written)", self.path))
                     }
                 }
                 _ if cx.now >= *until => Fail::config("load_no_reply", "KStars did not answer the sequence load"),
