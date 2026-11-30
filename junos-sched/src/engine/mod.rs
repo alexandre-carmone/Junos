@@ -659,6 +659,9 @@ impl Engine {
     /// Run (or suspend until KStars is online).
     fn go(&mut self, run: RunState) {
         self.st.intent = Intent::Running;
+        // A browser's stop before this Start / Resume is answered: a batch's
+        // own end-of-job Idle must not be taken for it.
+        self.user_stop = None;
         if self.link_ok {
             self.set_run(run, "", "");
             self.ks("get_states", json!({}));

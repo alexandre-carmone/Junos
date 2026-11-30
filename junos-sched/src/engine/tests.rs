@@ -868,6 +868,29 @@ fn a_browser_stop_right_after_a_reattach_pauses() {
 }
 
 #[test]
+fn a_resume_forgets_the_browser_stop() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    h.run_batch();
+    h.capture("Capturing");
+    h.seqv(1, 3);
+    h.input(Input::UserStop("capture_stop".into()));
+    h.capture("Idle");
+    assert_eq!(h.state()["run"], "paused");
+    h.advance(3);
+    h.control("resume", None);
+    h.advance(1);
+    h.run_batch();
+    h.capture("Capturing");
+    h.seqv(1, 2);
+    h.seqv(2, 2);
+    // The batch's own end, within 15 s of the stop: not the user's.
+    h.capture("Idle");
+    h.capture("Complete");
+    assert_eq!(h.state()["run"], "stopped");
+}
+
+#[test]
 fn the_state_speaks_in_codes() {
     let mut h = H::new(darks(3));
     started(&mut h);
