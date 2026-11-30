@@ -848,9 +848,10 @@ impl Engine {
     /// become log lines.
     fn with_cx<R>(&mut self, f: impl FnOnce(&mut Cx, &mut Active) -> R) -> Option<R> {
         let clock = self.clock();
-        let (r, job_id, step) = {
+        let (r, job_id, step, sky) = {
             let a = self.active.as_mut()?;
             let job = filler::job_in(&self.fill, &self.plan, &a.job)?;
+            let sky = job.frames.iter().any(|f| f.kind == FrameKind::Light || flats::is_sky_frame(f));
             let rig = self.plan.rigs.iter().find(|r| r.profile == job.rig);
             let prog = self.st.jobs.entry(a.job.clone()).or_default();
             let mut cx = Cx {
@@ -871,14 +872,16 @@ impl Engine {
                 rpc_seq: &mut self.rpc_seq,
             };
             let r = f(&mut cx, a);
-            (r, a.job.clone(), a.step)
+            (r, a.job.clone(), a.step, sky)
         };
         for (level, code, text) in std::mem::take(&mut self.notes) {
             self.log(level, Some(&job_id), Some(step), code, text);
         }
         if std::mem::take(&mut self.good_batch) {
             self.recheck = true;
-            if self.st.consecutive_aborts != 0 {
+            // Only a job under the sky shows the rig works again: darks, a
+            // Library job or the filler shoot under clouds too.
+            if sky && self.st.consecutive_aborts != 0 {
                 self.st.consecutive_aborts = 0;
                 self.dirty = true;
             }

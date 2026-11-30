@@ -139,7 +139,8 @@ pub struct Persisted {
     /// The job the run was in.
     pub active:             Option<String>,
     pub jobs:               BTreeMap<String, JobProgress>,
-    /// Job aborts in a row, whatever the job; a good batch resets it.
+    /// Job aborts in a row, whatever the job; a good batch of a job with
+    /// lights or sky flats resets it.
     pub consecutive_aborts: u32,
     /// A park the run asked for (a safe park, the night's end) is not
     /// confirmed yet: a restart parks again.

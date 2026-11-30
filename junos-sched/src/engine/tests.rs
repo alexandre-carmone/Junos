@@ -477,6 +477,26 @@ fn aborts_in_a_row_safe_park() {
 }
 
 #[test]
+fn a_calibration_batch_does_not_end_the_abort_streak() {
+    let mut p = darks_with(3, final_fail(OnFail::AbortJob { cooldown_min: 20 }));
+    p.jobs[0].frames[0].kind = FrameKind::Light;
+    let mut darks = darks(1).jobs.remove(0);
+    darks.id = "darks".into();
+    p.jobs.push(darks);
+    let mut h = H::new(p);
+    started(&mut h);
+    h.run_batch();
+    h.capture("Aborted");
+    assert_eq!(h.e.persisted().consecutive_aborts, 1);
+    assert_eq!(h.state()["active"]["job"], "darks");
+    h.run_batch();
+    h.seqv(1, 1);
+    h.capture("Complete");
+    assert_eq!(h.e.persisted().jobs["darks"].status, JobStatus::Done);
+    assert_eq!(h.e.persisted().consecutive_aborts, 1, "darks shoot under clouds too");
+}
+
+#[test]
 fn retries_wait_their_delay_with_backoff_and_recover() {
     let unpark = |recovery| Step {
         kind: StepKind::Unpark,
