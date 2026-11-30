@@ -65,8 +65,8 @@ pub enum Res {
     Done,
     Fail(Fail),
     /// Something outside the scheduler took over (a capture stopped from
-    /// KStars): pause the run, never retry.
-    Pause(String),
+    /// KStars): pause the run, never retry. (reason code, in English)
+    Pause(&'static str, String),
 }
 
 /// What a step sees and may touch.
@@ -267,16 +267,17 @@ impl StepRun {
         }
     }
 
-    /// For `active.detail`.
-    pub fn detail(&self, world: &World) -> String {
+    /// For `active.detail` and `active.status`: a code, and the KStars
+    /// module's status when the code is the module's name.
+    pub fn detail(&self, world: &World) -> (&'static str, String) {
         match self {
-            StepRun::Wait { .. } => "waiting".into(),
-            StepRun::Mount(_) => format!("mount {}", if world.mount.is_empty() { "?" } else { &world.mount }),
-            StepRun::Cap(_) | StepRun::Opening(..) => "opening the cap".into(),
+            StepRun::Wait { .. } => ("waiting", String::new()),
+            StepRun::Mount(_) => ("mount", world.mount.clone()),
+            StepRun::Cap(_) | StepRun::Opening(..) => ("cap_opening", String::new()),
             StepRun::Capture(c) => c.detail(world),
-            StepRun::Track(t) => t.detail(),
+            StepRun::Track(t) => (t.detail(), String::new()),
             StepRun::Align(a) => a.detail(world),
-            StepRun::Focus(_) => world.focus.clone(),
+            StepRun::Focus(_) => ("focus", world.focus.clone()),
             StepRun::Guide(g) => g.detail(world),
         }
     }

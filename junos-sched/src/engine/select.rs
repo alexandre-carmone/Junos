@@ -157,7 +157,7 @@ impl Engine {
                 self.drive(None);
             }
             None if self.plan.jobs.iter().all(|j| Self::finished(self.why_not(j))) => {
-                self.end_night("all jobs are finished");
+                self.end_night("all_done", "all jobs are finished");
             }
             // KStars' profile is asked on each online edge: no job is known
             // to be unable to run before its answer.
@@ -166,7 +166,7 @@ impl Engine {
                 if self.run != RunState::Waiting {
                     self.log(LogLevel::Info, None, None, "waiting", "no job can run now");
                 }
-                self.set_run(RunState::Waiting, "no job can run now");
+                self.set_run(RunState::Waiting, "waiting", "no job can run now");
             }
         }
     }
@@ -178,10 +178,10 @@ impl Engine {
             return;
         }
         if self.world.site.is_some_and(|s| is_dawn(self.now, s, &self.plan.settings)) {
-            return self.end_night("dawn");
+            return self.end_night("dawn", "dawn");
         }
         if self.run == RunState::Waiting && self.active.is_none() && !self.later_window() {
-            self.end_night("nothing left to run tonight");
+            self.end_night("night_over", "nothing left to run tonight");
         }
     }
 
@@ -215,10 +215,10 @@ impl Engine {
     }
 
     /// The night is over: stop everything, park with `park_at_end`.
-    fn end_night(&mut self, reason: &str) {
+    fn end_night(&mut self, code: &'static str, reason: &str) {
         self.deactivate(JobStatus::Idle, true);
         self.stop_all();
-        self.end_run(reason);
+        self.end_run(code, reason);
     }
 
     /// The mount parking during a sky step, or reporting an error outside a
@@ -232,12 +232,12 @@ impl Engine {
         match status.split_whitespace().next().unwrap_or("") {
             "Parked" if sky => {
                 if self.user_stop.is_some_and(|t| self.now - t <= super::USER_STOP_MS) {
-                    self.pause("the mount was parked from a browser", LogLevel::Warn);
+                    self.pause("browser_park", "the mount was parked from a browser", LogLevel::Warn);
                 } else {
-                    self.safe_park("the mount parked by itself");
+                    self.safe_park("mount_parked", "the mount parked by itself");
                 }
             }
-            "Error" if !slewing => self.safe_park("the mount reports an error"),
+            "Error" if !slewing => self.safe_park("mount_error", "the mount reports an error"),
             _ => {}
         }
     }

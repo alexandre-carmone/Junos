@@ -213,7 +213,7 @@ fn an_abort_retries_with_the_frames_left() {
     h.seqv(2, 5);
     h.capture("Aborted");
     assert_eq!(h.state()["active"]["attempt"], 2);
-    assert_eq!(h.state()["active"]["detail"], "waiting to retry");
+    assert_eq!(h.state()["active"]["detail"], "retry_wait");
     h.take();
     h.advance(4);
     assert!(!h.take().iter().any(|o| matches!(o, Out::WriteFile { .. })), "the retry waits its 5 s");
@@ -430,7 +430,7 @@ fn on_fail_park_and_wait_reruns_the_job() {
     assert!(types(&h.sent()).contains(&"mount_park".to_string()));
     h.ks("new_mount_state", json!({"status": "Parking"}));
     h.ks("new_mount_state", json!({"status": "Parked"}));
-    assert_eq!(h.state()["active"]["detail"], "parked, waiting");
+    assert_eq!(h.state()["active"]["detail"], "park_wait");
     h.advance(59);
     assert!(!h.out.iter().any(|o| matches!(o, Out::WriteFile { .. })));
     h.advance(1);
@@ -780,6 +780,35 @@ fn a_browser_stop_right_after_a_reattach_pauses() {
     h.capture("Idle");
     assert_eq!(h.state()["run"], "paused");
     assert_eq!(h.state()["reason"], "Capture was stopped from a browser");
+    assert_eq!(h.state()["reason_code"], "browser_stop");
+}
+
+#[test]
+fn the_state_speaks_in_codes() {
+    let mut h = H::new(darks(3));
+    started(&mut h);
+    assert_eq!(h.state()["active"]["detail"], "capture_loading");
+    h.run_batch();
+    let a = h.state()["active"].clone();
+    assert_eq!((a["detail"].as_str(), a["status"].as_str()), (Some("capture"), Some("Capturing")));
+    h.input(Input::KsAttached(false));
+    let s = h.state();
+    assert_eq!((s["reason_code"].as_str(), s["jobs"][0]["why_not"].as_str()), (Some("kstars_away"), Some("kstars_away")));
+    h.control("stop", None);
+    assert_eq!(h.state()["reason_code"], "user_stop");
+}
+
+#[test]
+fn a_save_reply_follows_its_plan() {
+    let mut h = H::new(darks(3));
+    h.take();
+    h.input(Input::PlanSave { req: json!(1), base_rev: 0, plan: serde_json::to_value(darks(4)).unwrap() });
+    let order: Vec<String> = h.take().into_iter().filter_map(|o| match o {
+        Out::Publish { text } => serde_json::from_str::<Value>(&text).ok().map(|v| v["type"].as_str().unwrap().to_string()),
+        _ => None,
+    }).collect();
+    let at = |t: &str| order.iter().position(|x| x == t).unwrap();
+    assert!(at("junos_sched_plan") < at("junos_sched_reply"), "{order:?}");
 }
 
 #[test]

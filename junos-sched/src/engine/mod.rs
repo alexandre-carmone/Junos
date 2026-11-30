@@ -37,7 +37,10 @@
 //! (`state_json`, at most once a second) and `junos_sched_log {lines}` (the
 //! last 300), and answers each `junos_sched_plan_save` / `junos_sched_control`
 //! with `junos_sched_reply {req, ok, errors, rev}`, `errors` being
-//! `{job, level, code, text}` objects.
+//! `{job, level, code, text}` objects; a reply goes out after the plan it
+//! saved. What the browsers show in words comes as codes they translate:
+//! the run's `reason_code` (beside the English `reason`), a job's `why_not`,
+//! and `active.detail` (with the module's KStars status in `active.status`).
 
 pub mod persist;
 pub mod world;
@@ -181,6 +184,8 @@ pub struct Engine {
     st:         Persisted,
     world:      World,
     run:        RunState,
+    /// Why the run is in its state: a code for the browsers, and in English.
+    reason_code: &'static str,
     reason:     String,
     active:     Option<Active>,
     shutdown:   Option<Shutdown>,
@@ -211,6 +216,8 @@ pub struct Engine {
     /// The last minute's check (`select::check`).
     last_check: i64,
     fresh:      Vec<LogLine>,
+    /// `junos_sched_reply`s, published after the plan they may have saved.
+    replies:    Vec<Value>,
     // What to write or publish at the end of `handle`.
     dirty:      bool,
     plan_dirty: bool,
@@ -229,6 +236,7 @@ impl Engine {
             st: persisted.unwrap_or_default(),
             world: World::default(),
             run: RunState::Idle,
+            reason_code: "",
             reason: String::new(),
             active: None,
             shutdown: None,
@@ -250,6 +258,7 @@ impl Engine {
             recheck: false,
             last_check: 0,
             fresh: Vec::new(),
+            replies: Vec::new(),
             dirty: false,
             plan_dirty: false,
             plan_pub: true,
@@ -375,6 +384,7 @@ impl Engine {
         match self.st.intent {
             Intent::Running if self.st.night == tonight => {
                 self.run = RunState::Suspended;
+                self.reason_code = "restart_wait";
                 self.reason = "waiting for KStars after a restart".into();
                 self.susp = Some(Suspension { since: self.now, prev: RunState::Running, restart: true, alerted: false });
                 self.log(LogLevel::Info, None, None, "restart", "server restarted: the run resumes once KStars is online");
@@ -382,6 +392,7 @@ impl Engine {
             Intent::Running | Intent::Paused => {
                 self.run = RunState::Paused;
                 self.st.intent = Intent::Paused;
+                self.reason_code = "restart_paused";
                 self.reason = "interrupted by a server restart".into();
                 self.log(LogLevel::Warn, None, None, "restart_paused", "server restarted: the run is paused, Resume to go on");
             }
@@ -417,6 +428,7 @@ impl Engine {
                 self.expect.insert("capture", self.clock() + steps::EXPECT_STOP_MS);
                 let prev = self.susp.take().map_or(RunState::Running, |s| s.prev);
                 self.run = prev;
+                self.reason_code = "";
                 self.reason.clear();
                 self.log(LogLevel::Info, None, None, "link_back", "KStars is back: the run goes on");
             }
@@ -424,7 +436,11 @@ impl Engine {
             self.deactivate(JobStatus::Idle, false);
             self.susp = Some(Suspension { since: self.now, prev: RunState::Running, restart: false, alerted: false });
             self.run = RunState::Suspended;
-            self.reason = if self.world.attached { "Ekos is not online" } else { "KStars is not attached" }.into();
+            (self.reason_code, self.reason) = if self.world.attached {
+                ("ekos_offline", "Ekos is not online".into())
+            } else {
+                ("kstars_away", "KStars is not attached".into())
+            };
             self.log(LogLevel::Info, None, None, "suspended", format!("run suspended: {}", self.reason));
         }
         self.force_pub = true;
@@ -437,6 +453,7 @@ impl Engine {
                 self.susp = None;
                 self.run = RunState::Paused;
                 self.st.intent = Intent::Paused;
+                self.reason_code = "restart_timeout";
                 self.reason = "KStars did not come back after a restart".into();
                 self.log(LogLevel::Warn, None, None, "restart_timeout", "KStars was not online 15 min after the restart: the run is paused");
             } else if !s.alerted && away >= LINK_ALERT_MS {
@@ -459,7 +476,7 @@ impl Engine {
             // Two schedulers can't share the rig.
             Ev::Scheduler if (1..=4).contains(&self.world.scheduler)
                 && matches!(self.run, RunState::Running | RunState::Waiting) => {
-                self.pause("KStars' own scheduler started", LogLevel::Warn);
+                self.pause("kstars_scheduler", "KStars' own scheduler started", LogLevel::Warn);
             }
             Ev::Guide(s) if matches!(s.as_str(), "Aborted" | "Calibration error") => {
                 let clock = self.clock();
@@ -475,9 +492,11 @@ impl Engine {
 
     // ── Browser requests ───────────────────────────────────────────────
 
+    /// Queue the reply to `req`: `flush` sends it after the plan, so a
+    /// browser that sees it ok already has the plan it saved.
     fn reply(&mut self, req: Value, errors: Vec<Value>) {
         let ok = errors.is_empty();
-        self.publish("junos_sched_reply", json!({"req": req, "ok": ok, "errors": errors, "rev": self.plan.rev}));
+        self.replies.push(json!({"req": req, "ok": ok, "errors": errors, "rev": self.plan.rev}));
         self.force_pub = true;
     }
 
@@ -499,7 +518,7 @@ impl Engine {
                     }
                     self.susp = None;
                     self.st.intent = Intent::Stopped;
-                    self.set_run(RunState::Stopped, "stopped by the user");
+                    self.set_run(RunState::Stopped, "user_stop", "stopped by the user");
                     self.log(LogLevel::Info, None, None, "stop", "run stopped");
                 }
                 vec![]
@@ -507,7 +526,7 @@ impl Engine {
             "pause" => {
                 if matches!(self.run, RunState::Running | RunState::Waiting | RunState::Suspended) {
                     self.susp = None;
-                    self.pause("paused by the user", LogLevel::Info);
+                    self.pause("user_pause", "paused by the user", LogLevel::Info);
                     vec![]
                 } else {
                     Self::refusal("not_running", "the run is not running")
@@ -569,7 +588,7 @@ impl Engine {
     fn go(&mut self, run: RunState) {
         self.st.intent = Intent::Running;
         if self.link_ok {
-            self.set_run(run, "");
+            self.set_run(run, "", "");
             self.ks("get_states", json!({}));
             self.ks("artificial_horizon_get", json!({}));
             if self.world.profile.is_none() {
@@ -582,7 +601,7 @@ impl Engine {
             self.last_check = 0;
         } else {
             self.susp = Some(Suspension { since: self.now, prev: run, restart: false, alerted: false });
-            self.set_run(RunState::Suspended, "waiting for KStars to be online");
+            self.set_run(RunState::Suspended, "wait_online", "waiting for KStars to be online");
         }
     }
 
@@ -683,7 +702,7 @@ impl Engine {
     }
 
     fn start_job(&mut self, id: &str) {
-        self.set_run(RunState::Running, "");
+        self.set_run(RunState::Running, "", "");
         self.st.active = Some(id.to_string());
         if let Some(p) = self.st.jobs.get_mut(id) {
             p.status = JobStatus::Running;
@@ -874,7 +893,7 @@ impl Engine {
     fn settle(&mut self, tag: Tag, res: Res) {
         match (tag, res) {
             (_, Res::Pending) => {}
-            (_, Res::Pause(reason)) => self.pause(&reason, LogLevel::Warn),
+            (_, Res::Pause(code, reason)) => self.pause(code, &reason, LogLevel::Warn),
             (Tag::Run, Res::Done) => self.step_done(false),
             (Tag::Run, Res::Fail(f)) => self.step_failed(f),
             (Tag::Delay, _) => self.next_recovery(0),
@@ -894,7 +913,7 @@ impl Engine {
                 self.log(LogLevel::Info, job.as_deref(), None, "rerun", "running the job again from its first step");
                 self.start_step(0);
             }
-            (Tag::ParkWait, Res::Fail(f)) => self.safe_park(&format!("parking failed: {}", f.text)),
+            (Tag::ParkWait, Res::Fail(f)) => self.safe_park("park_failed", &format!("parking failed: {}", f.text)),
         }
     }
 
@@ -925,7 +944,7 @@ impl Engine {
         let (job, step, attempt, policy) = (a.job.clone(), a.step, a.attempt, a.policy.clone());
         // A configuration failure is no stop of the user's, whenever it comes.
         if f.class != Class::Config && self.user_stop.is_some_and(|t| self.now - t <= USER_STOP_MS) {
-            return self.pause("stopped from a browser", LogLevel::Warn);
+            return self.pause("browser_stop", "stopped from a browser", LogLevel::Warn);
         }
         if f.class == Class::Config {
             self.log(LogLevel::Error, Some(&job), Some(step), f.code, f.text.clone());
@@ -975,7 +994,7 @@ impl Engine {
                 if let Some(p) = self.st.jobs.get_mut(&job) {
                     p.last_error = Some(ErrInfo { class: f.class.name().into(), code: f.code.into(), text: f.text.clone(), t: self.now });
                 }
-                self.safe_park(&format!("{job}: {}", f.text));
+                self.safe_park("step_failed", &format!("{job}: {}", f.text));
             }
         }
     }
@@ -1025,7 +1044,7 @@ impl Engine {
         }
         let streak = self.st.consecutive_aborts;
         if streak >= self.plan.settings.max_consecutive_aborts {
-            self.safe_park(&format!("{streak} job aborts in a row"));
+            self.safe_park("abort_streak", &format!("{streak} job aborts in a row"));
             return false;
         }
         true
@@ -1101,31 +1120,31 @@ impl Engine {
         }
     }
 
-    fn pause(&mut self, reason: &str, level: LogLevel) {
+    fn pause(&mut self, code: &'static str, reason: &str, level: LogLevel) {
         if self.active.is_some() {
             self.stop_capture();
         }
         self.deactivate(JobStatus::Idle, false);
-        self.set_run(RunState::Paused, reason);
+        self.set_run(RunState::Paused, code, reason);
         self.st.intent = Intent::Paused;
         self.log(level, None, None, "paused", format!("run paused: {reason}"));
     }
 
-    fn safe_park(&mut self, reason: &str) {
+    fn safe_park(&mut self, code: &'static str, reason: &str) {
         self.log(LogLevel::Critical, None, None, "safe_park", format!("safe park: {reason}"));
         self.deactivate(JobStatus::Idle, true);
         self.stop_all();
         self.susp = None;
-        self.set_run(RunState::SafeParked, reason);
+        self.set_run(RunState::SafeParked, code, reason);
         self.st.intent = Intent::Stopped;
         self.shutdown = Some(Shutdown { sent: None, probed: false });
         self.drive_shutdown();
     }
 
     /// The end of the run: the mount parks with `park_at_end`.
-    fn end_run(&mut self, reason: &str) {
+    fn end_run(&mut self, code: &'static str, reason: &str) {
         self.log(LogLevel::Info, None, None, "run_end", format!("run over: {reason}"));
-        self.set_run(RunState::Stopped, reason);
+        self.set_run(RunState::Stopped, code, reason);
         self.st.intent = Intent::Stopped;
         self.st.active = None;
         if self.plan.settings.park_at_end && !matches!(self.world.mount_state(), "" | "Parked") {
@@ -1227,7 +1246,7 @@ impl Engine {
         self.log(LogLevel::Warn, None, None, "dialog", format!("KStars asks: {title}: {message}"));
         // A question waits for its answer, and Capture with it.
         if batch.is_some() && buttons.len() >= 2 {
-            self.pause("KStars asks a question", LogLevel::Warn);
+            self.pause("dialog", "KStars asks a question", LogLevel::Warn);
         }
     }
 
@@ -1241,11 +1260,12 @@ impl Engine {
         self.out.push(Out::Publish { text: json!({"type": ty, "payload": payload}).to_string() });
     }
 
-    fn set_run(&mut self, run: RunState, reason: &str) {
+    fn set_run(&mut self, run: RunState, code: &'static str, reason: &str) {
         if self.run != run || self.reason != reason {
             self.force_pub = true;
         }
         self.run = run;
+        self.reason_code = code;
         self.reason = reason.to_string();
         self.dirty = true;
     }
@@ -1278,23 +1298,24 @@ impl Engine {
         let behind = self.now - self.clock();
         let active = self.active.as_ref().map(|a| {
             let kind = self.step_kind();
-            let (deadline, detail, recovering) = match &a.phase {
+            // (deadline, detail code, KStars status or recovery kind, recovering)
+            let (deadline, (detail, status), recovering) = match &a.phase {
                 Phase::Run(run) => {
                     let timeout = (a.policy.timeout_s > 0).then(|| a.started + a.policy.timeout_s as i64 * 1000);
                     (run.until().or(timeout), run.detail(&self.world), false)
                 }
-                Phase::Delay { until } => (Some(*until), "waiting to retry".to_string(), false),
+                Phase::Delay { until } => (Some(*until), ("retry_wait", String::new()), false),
                 Phase::Recover { list, idx, run, until } => {
-                    (run.until().or(*until), format!("recovery: {}", recovery_name(&list[*idx])), true)
+                    (run.until().or(*until), ("recovery", recovery_name(&list[*idx])), true)
                 }
                 Phase::ParkWait { park, until, .. } => {
-                    (*until, if park.is_some() { "parking" } else { "parked, waiting" }.to_string(), false)
+                    (*until, (if park.is_some() { "parking" } else { "park_wait" }, String::new()), false)
                 }
             };
             json!({
                 "job": a.job, "step": a.step, "kind": kind.as_ref().map(kind_name),
                 "attempt": a.attempt, "of": a.policy.retries as u32 + 1,
-                "deadline": deadline.map(|d| d + behind), "detail": detail, "recovering": recovering,
+                "deadline": deadline.map(|d| d + behind), "detail": detail, "status": status, "recovering": recovering,
             })
         });
         // KStars' counts are shown once this batch sent its own.
@@ -1320,7 +1341,7 @@ impl Engine {
             (twilight::sun_alt(jd, lat, lon) * 10.0).round() / 10.0
         });
         json!({
-            "run": self.run, "reason": self.reason,
+            "run": self.run, "reason": self.reason, "reason_code": self.reason_code,
             "links": {"kstars": self.world.attached, "online": self.world.online, "guider": self.world.guider},
             "active": active, "batch": batch, "jobs": jobs, "sun_alt": sun_alt,
             "alerts": self.st.alerts, "rev": self.plan.rev,
@@ -1344,6 +1365,9 @@ impl Engine {
         if std::mem::take(&mut self.log_pub) {
             let lines = serde_json::to_value(&self.st.log).unwrap_or(Value::Null);
             self.publish("junos_sched_log", json!({"lines": lines}));
+        }
+        for r in std::mem::take(&mut self.replies) {
+            self.publish("junos_sched_reply", r);
         }
         let state = json!({"type": "junos_sched_state", "payload": self.state_json()}).to_string();
         if state != self.last_state && (self.force_pub || self.now - self.last_pub >= 1000) {

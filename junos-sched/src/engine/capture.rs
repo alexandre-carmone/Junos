@@ -279,7 +279,7 @@ impl CaptureRun {
                         // Our stop's one `Idle`.
                         cx.expect.remove("capture");
                     } else if cx.user_stop {
-                        return Res::Pause("Capture was stopped from a browser".into());
+                        return Res::Pause("browser_stop", "Capture was stopped from a browser".into());
                     } else {
                         self.idle_at.get_or_insert(cx.now);
                     }
@@ -297,7 +297,7 @@ impl CaptureRun {
             _ => {}
         }
         if self.idle_at.is_some_and(|t| cx.now - t >= IDLE_GRACE_MS) {
-            return Res::Pause("Capture was stopped outside the scheduler".into());
+            return Res::Pause("outside_stop", "Capture was stopped outside the scheduler".into());
         }
         let cooler_ms = cx.rig.map_or(20, |r| r.cooler_timeout_min) as i64 * 60_000;
         if let Some(since) = self.temp_since {
@@ -321,14 +321,15 @@ impl CaptureRun {
         }
     }
 
-    pub fn detail(&self, world: &World) -> String {
-        match &self.phase {
-            Phase::Stopping { .. } => "stopping Capture".into(),
-            Phase::Loading { .. } => "loading the sequence".into(),
-            Phase::Starting(_) => "starting Capture".into(),
-            Phase::Running => world.capture.clone(),
-            Phase::Aborted { .. } => "Capture aborted".into(),
-            Phase::Finished => "done".into(),
-        }
+    pub fn detail(&self, world: &World) -> (&'static str, String) {
+        let code = match &self.phase {
+            Phase::Stopping { .. } => "capture_stopping",
+            Phase::Loading { .. } => "capture_loading",
+            Phase::Starting(_) => "capture_starting",
+            Phase::Running => return ("capture", world.capture.clone()),
+            Phase::Aborted { .. } => "capture_aborted",
+            Phase::Finished => "done",
+        };
+        (code, String::new())
     }
 }

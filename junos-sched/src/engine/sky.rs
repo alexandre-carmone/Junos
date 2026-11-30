@@ -189,15 +189,15 @@ impl TrackRun {
         }
     }
 
-    pub fn detail(&self) -> String {
+    pub fn detail(&self) -> &'static str {
         if self.unpark.is_some() {
-            "unparking".into()
+            "unparking"
         } else if self.arrived.is_some() {
-            "settling".into()
+            "settling"
         } else if self.slewed {
-            "slewing".into()
+            "slewing"
         } else {
-            "goto sent".into()
+            "goto_sent"
         }
     }
 }
@@ -292,10 +292,10 @@ impl AlignRun {
         }
     }
 
-    pub fn detail(&self, w: &World) -> String {
+    pub fn detail(&self, w: &World) -> (&'static str, String) {
         match &self.track {
-            Some(t) => format!("slewing first: {}", t.detail()),
-            None => w.align.clone(),
+            Some(t) => ("align_slewing", t.detail().to_string()),
+            None => ("align", w.align.clone()),
         }
     }
 }
@@ -446,11 +446,11 @@ impl GuideRun {
         }
     }
 
-    pub fn detail(&self, w: &World) -> String {
+    pub fn detail(&self, w: &World) -> (&'static str, String) {
         match self.phase {
-            GuidePhase::Stopping { .. } => "stopping guiding to recalibrate".into(),
-            _ if self.recal && !self.seen => "clearing the calibration".into(),
-            _ => w.guide.clone(),
+            GuidePhase::Stopping { .. } => ("guide_stopping", String::new()),
+            _ if self.recal && !self.seen => ("guide_clearing", String::new()),
+            _ => ("guide", w.guide.clone()),
         }
     }
 }

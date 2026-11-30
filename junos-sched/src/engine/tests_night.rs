@@ -166,7 +166,7 @@ fn the_mount_parking_by_itself_parks_safely() {
     h.mount("Parking");
     h.mount("Parked");
     assert_eq!(h.state()["run"], "running");
-    assert_eq!(h.state()["active"]["detail"], "parked, waiting");
+    assert_eq!(h.state()["active"]["detail"], "park_wait");
 
     // A calibration job doesn't mind a parked mount.
     let mut p = light();
