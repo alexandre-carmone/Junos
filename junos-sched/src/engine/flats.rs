@@ -19,7 +19,9 @@
 //! several filters are several jobs. It runs while the sun stands between
 //! `sun_from` and `sun_to`, at dusk going down or at dawn coming up
 //! ([`sky_constraint`]), whatever its `dark` and `min_alt` constraints say;
-//! the night does not end at `dawn_sun_alt` while one can still run.
+//! the night does not end at `dawn_sun_alt` while one can still run, now or
+//! later in its dawn window (a window above `dawn_sun_alt` included), and
+//! past `dawn_sun_alt` nothing else runs.
 //! Several sky flat jobs run in list order at dusk, in reverse at dawn
 //! (the sky brightening, the filter that needs the most light goes last)
 //! ([`Engine::job_order`]). Each batch is all the row has left, pointed
@@ -33,8 +35,9 @@
 //! manager.cpp:3452) with each countdown; frames out of tolerance don't
 //! raise `seqv`. So [`SkyWatch`]:
 //! - `expr` past `max_exp`: the sky is too dark. The job stops (not an
-//!   abort) and waits for the next twilight (`JobProgress::sky_until`, the
-//!   end of this one's window).
+//!   abort) and waits (`JobProgress::sky_until`): at dusk for the next
+//!   twilight (the end of this one's window), at dawn 5 min, since the sky
+//!   only brightens.
 //! - No frame for 3 min while `expr` sits at the lowest it reached: the sky
 //!   is too bright. At dusk it only darkens, so the batch goes on; at dawn
 //!   the job stops as above.
@@ -44,13 +47,15 @@ use crate::esq::{EsqRow, PreAction};
 use crate::model::{Flat, FlatSource, Frame, Job};
 
 use super::persist::LogLevel;
-use super::select::{is_dawn, jd_of};
+use super::select::{is_dawn, jd_of, ms_of};
 use super::steps::{Cx, Res};
 use super::world::Ev;
 use super::{Engine, JobStatus};
 
 /// No frame this long with the exposure at its lowest: too bright.
 const BRIGHT_MS: i64 = 3 * 60_000;
+/// A dawn sky too dark is tried again after this.
+const DARK_RETRY_MS: i64 = 5 * 60_000;
 
 /// A sky flat row's (alt, sun_from, sun_to, max_exp).
 fn sky(f: &Frame) -> Option<(f64, f64, f64, f64)> {
@@ -136,7 +141,13 @@ impl SkyWatch {
                 let expr = cx.world.expr?;
                 self.lowest = Some(self.lowest.map_or(expr, |l| l.min(expr)));
                 if expr > self.max_exp {
-                    return self.wait(cx, "sky_dark", &format!("the sky is too dark ({expr} s > {} s)", self.max_exp));
+                    let text = format!("the sky is too dark ({expr} s > {} s)", self.max_exp);
+                    if cx.world.site.is_some_and(|s| rising(jd_of(cx.wall), s)) {
+                        cx.prog.sky_until = Some(cx.wall + DARK_RETRY_MS);
+                        *cx.dirty = true;
+                        return Some(Res::Condition("sky_dark", format!("{text}: the job tries again in 5 min")));
+                    }
+                    return self.wait(cx, "sky_dark", &text);
                 }
             }
             _ => {}
@@ -184,7 +195,7 @@ impl Engine {
         if running == Some(true) {
             return true;
         }
-        let any = self.plan.jobs.iter().any(|j| is_sky_job(j) && self.why_not(j).is_none());
+        let any = self.dawn_flats_ahead();
         if any && running == Some(false) {
             let id = self.active.as_ref().map(|a| a.job.clone());
             self.log(LogLevel::Info, id.as_deref(), None, "dawn", "dawn: stopped for the sky flats");
@@ -192,6 +203,31 @@ impl Engine {
             self.stop_capture();
         }
         any
+    }
+
+    /// A sky flat job can run now, or later in this dawn's window (sampled
+    /// each minute until the sun passes the highest window top), KStars'
+    /// link aside.
+    pub(super) fn dawn_flats_ahead(&self) -> bool {
+        let Some((lat, lon)) = self.world.site else { return false };
+        let (jd, top) = (jd_of(self.now), self.dawn_alt());
+        if sun_alt(jd, lat, lon) > top {
+            return false;
+        }
+        let end = sun_crossing(jd, jd + 0.5, lat, lon, top, Crossing::Rising).map_or(self.now, ms_of);
+        let mut t = self.now;
+        loop {
+            let open = self.plan.jobs.iter().any(|j| {
+                is_sky_job(j) && matches!(self.why_not_at(j, t), None | Some("profile_unknown" | "kstars_away" | "ekos_offline"))
+            });
+            if open {
+                return true;
+            }
+            if t >= end {
+                return false;
+            }
+            t = (t + 60_000).min(end);
+        }
     }
 
     /// The sun altitude the night's last window closes at: `dawn_sun_alt`,

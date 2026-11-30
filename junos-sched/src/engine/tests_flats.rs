@@ -244,3 +244,44 @@ fn a_wall_flat_points_the_mount_through_its_pre_action() {
     // Night or not: a wall flat minds no sun.
     assert_eq!(h.state()["active"]["job"], "cal");
 }
+
+#[test]
+fn a_dawn_sky_too_dark_is_tried_again_minutes_later() {
+    let mut h = at(dawn());
+    h.flats_go();
+    h.run_batch();
+    h.flats_expr(12.0);
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    let until = h.e.persisted().jobs["sky-L"].sky_until.unwrap();
+    assert_eq!(until, h.now + 5 * MIN, "not the end of the window: the sky brightens");
+    h.capture("Idle");
+    // The night goes on for it, and the job comes back.
+    h.advance(5 * 60);
+    assert_eq!(h.state()["run"], "running");
+    assert_eq!(h.flats_active(), "sky-L");
+    h.run_batch();
+}
+
+#[test]
+fn dawn_waits_for_a_sky_flat_window_above_dawn_sun_alt() {
+    // dawn_sun_alt −6°, the window −4°..0°: the sun at −5.9° rising.
+    let mut p = sky_plan(&["L"]);
+    if let Some(Flat { source: FlatSource::Sky { sun_from, sun_to, .. }, .. }) = &mut p.jobs[0].frames[0].flat {
+        (*sun_from, *sun_to) = (0.0, -4.0);
+    }
+    let mut h = H::new(p);
+    h.now = sun_at(T0, -5.9, Crossing::Rising);
+    h.flats_go();
+    assert_eq!(h.state()["jobs"][0]["why_not"], "sky_window");
+    let mut started = false;
+    for _ in 0..360 {
+        h.advance(10);
+        assert_ne!(h.state()["run"], "stopped");
+        if h.flats_active() == "sky-L" {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "the flats ran once the sun reached −4°");
+    assert!(sun_alt(jd_of(h.now), PARIS.0, PARIS.1) >= -4.1);
+}
