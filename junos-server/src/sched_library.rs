@@ -9,10 +9,12 @@
 //! folders and symlinked folders skipped, `.fits` / `.fit` / `.fts` only)
 //! in `spawn_blocking`; the scheduler's task asks for one at startup, on
 //! `junos_sched_library {action:"rescan"}`, when the plan changes and every
-//! 10 min while a run is on (the frames it shoots land there). Each scan
-//! publishes the `junos_sched_library` sticky (`calib::summary` plus the
-//! folder, `dir`) and answers the rescans it covers with
-//! `junos_sched_reply {req, ok}`.
+//! 10 min while a run is on (the frames it shoots land there), and when the
+//! engine asks (`Out::LibraryRescan`: a Library job or the dark filler
+//! stopped). Each scan publishes the `junos_sched_library` sticky
+//! (`calib::summary` plus the folder, `dir`), answers the rescans it covers
+//! with `junos_sched_reply {req, ok}`, and hands the engine its frames
+//! (`Input::Library`, with when the scan began).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -20,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use junos_sched::calib::{self, CalFrame};
-use junos_sched::engine::{Out, RunState};
+use junos_sched::engine::{Input, Out, RunState};
 use junos_sched::model::Plan;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,7 +30,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
 use crate::files::{extension, find_header_end, header_get, is_fits_ext, mtime_secs, parse_fits_header, FITS_BLOCK};
-use crate::sched::Msg;
+use crate::sched::{now_ms, Msg};
 use crate::taskqueue::write_atomic;
 
 /// A run rescans this often.
@@ -62,6 +64,8 @@ pub(crate) struct Library {
     /// Asked for while a scan runs: one more scan, these answered by it.
     next:     Option<Vec<Value>>,
     last:     Option<Instant>,
+    /// When the running scan began, unix ms.
+    started:  i64,
 }
 
 impl Library {
@@ -71,7 +75,7 @@ impl Library {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).map_err(|e| warn!("Library index {} unreadable: {e}", cache.display())).ok())
             .unwrap_or_default();
-        Library { cache, captures, index: Some(index), reqs: Vec::new(), next: None, last: None }
+        Library { cache, captures, index: Some(index), reqs: Vec::new(), next: None, last: None, started: 0 }
     }
 
     /// The library folder.
@@ -105,6 +109,7 @@ impl Library {
         };
         self.reqs.extend(req);
         self.last = Some(Instant::now());
+        self.started = now_ms();
         let (root, cache, tx) = (self.root(plan), self.cache.clone(), tx.clone());
         tokio::task::spawn_blocking(move || {
             let index = scan(index, &root);
@@ -121,11 +126,12 @@ impl Library {
     }
 
     /// A scan is over: publish the summary, answer its rescans, start the
-    /// next one if one was asked for meanwhile.
-    pub(crate) fn scanned(&mut self, index: Index, plan: &Plan, now_ms: i64, tx: &UnboundedSender<Msg>) -> Vec<Out> {
+    /// next one if one was asked for meanwhile; the frames go to the engine.
+    pub(crate) fn scanned(&mut self, index: Index, plan: &Plan, now_ms: i64, tx: &UnboundedSender<Msg>) -> (Vec<Out>, Input) {
         let frames: Vec<CalFrame> = index.files.values().filter_map(|e| e.frame.clone()).collect();
         self.index = Some(index);
         let root = self.root(plan);
+        let input = Input::Library { dir: root.to_string_lossy().into_owned(), frames: frames.clone(), since: self.started };
         debug!("Library {}: {} frame(s)", root.display(), frames.len());
         let mut payload = serde_json::to_value(calib::summary(&frames, plan, now_ms)).unwrap_or_else(|_| json!({}));
         payload["dir"] = json!(root.to_string_lossy());
@@ -135,7 +141,7 @@ impl Library {
             self.scan(None, plan, tx);
             self.reqs = reqs;
         }
-        outs
+        (outs, input)
     }
 }
 
@@ -298,7 +304,10 @@ mod tests {
         // Asked again while scanning: answered by a second scan.
         assert!(lib.asked(json!("r2"), "rescan", &plan, &tx).is_empty());
         let Some(Msg::Scanned(index)) = rx.recv().await else { panic!("scanned") };
-        let outs = lib.scanned(index, &plan, 1_764_460_000_000, &tx);
+        let (outs, input) = lib.scanned(index, &plan, 1_764_460_000_000, &tx);
+        let Input::Library { dir: lib_dir, frames, since } = input else { panic!("{input:?}") };
+        assert_eq!((lib_dir.as_str(), frames.len()), (captures.join("Calibration").to_string_lossy().as_ref(), 1));
+        assert!(since > 0);
         let texts: Vec<Value> = outs.iter().map(|o| match o {
             Out::Publish { text } => serde_json::from_str(text).unwrap(),
             other => panic!("{other:?}"),
@@ -312,7 +321,7 @@ mod tests {
         assert_eq!(texts.len(), 2);
 
         let Some(Msg::Scanned(index)) = rx.recv().await else { panic!("second scan") };
-        let outs = lib.scanned(index, &plan, 0, &tx);
+        let (outs, _) = lib.scanned(index, &plan, 0, &tx);
         assert_eq!(outs.len(), 2, "summary and r2's reply");
         assert!(dir.join("library.json").exists());
 

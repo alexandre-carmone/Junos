@@ -591,6 +591,9 @@ pub fn validate(plan: &Plan) -> Vec<Issue> {
         if plan.jobs[..i].iter().any(|j| j.id == job.id) {
             push(id, Level::Error, "job_id_duplicate", format!("job id '{}' is used twice", job.id));
         }
+        if job.id == crate::engine::FILLER {
+            push(id, Level::Error, "job_id_reserved", format!("job id '{}' is the dark filler's", job.id));
+        }
         let rig = plan.rigs.iter().find(|r| r.profile == job.rig);
         if rig.is_none() {
             push(id, Level::Error, "rig_missing", format!("no rig for profile '{}'", job.rig));
@@ -786,11 +789,12 @@ mod tests {
         use Level::*;
         // (what changes, the issues it gives)
         type Edit = fn(&mut Plan);
-        let cases: [(&str, Edit, Vec<(Level, &str)>); 15] = [
+        let cases: [(&str, Edit, Vec<(Level, &str)>); 16] = [
             ("valid", |_| {}, vec![]),
             ("bad id", |p| p.jobs[0].id = "m 31".into(), vec![(Error, "job_id")]),
             ("long id", |p| p.jobs[0].id = "a".repeat(65), vec![(Error, "job_id")]),
             ("duplicate id", |p| p.jobs.push(light_job("m31")), vec![(Error, "job_id_duplicate")]),
+            ("reserved id", |p| p.jobs[0].id = "filler".into(), vec![(Error, "job_id_reserved")]),
             ("no rig", |p| p.jobs[0].rig = "Other".into(), vec![(Error, "rig_missing")]),
             ("duplicate rig", |p| p.rigs.push(rig()), vec![(Error, "rig_duplicate")]),
             ("no capture", |p| { p.jobs[0].steps.pop(); }, vec![(Error, "no_capture")]),

@@ -15,6 +15,11 @@ pub(super) struct H {
 }
 
 impl H {
+    /// A log line with this code was written.
+    pub(super) fn has_log(&self, code: &str) -> bool {
+        self.e.persisted().log.iter().any(|l| l.code == code)
+    }
+
     pub(super) fn new(plan: Plan) -> H {
         H::with(plan, None)
     }

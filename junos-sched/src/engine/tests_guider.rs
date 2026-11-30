@@ -55,9 +55,6 @@ impl H {
         let (id, _, params) = calls.into_iter().next().unwrap();
         (id, params)
     }
-    fn has_log(&self, code: &str) -> bool {
-        self.e.persisted().log.iter().any(|l| l.code == code)
-    }
     fn step_kind(&self) -> Value {
         self.state()["active"]["kind"].clone()
     }

@@ -25,7 +25,9 @@
 //!   its own.
 //!
 //! `junos_sched_library` goes to the calibration library
-//! (`sched_library.rs`), whose scans run beside the engine.
+//! (`sched_library.rs`), whose scans run beside the engine: each one's
+//! frames go to the engine (`Input::Library`), and the engine's
+//! `Out::LibraryRescan` starts one.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -204,7 +206,7 @@ fn utc_offset_min() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -236,7 +238,11 @@ async fn run(mut engine: Engine, mut library: Library, mut rx: mpsc::UnboundedRe
                 outs
             }
             Msg::Library { req, action } => library.asked(req, &action, engine.plan(), &tx),
-            Msg::Scanned(index) => library.scanned(index, engine.plan(), now_ms(), &tx),
+            Msg::Scanned(index) => {
+                let (mut outs, input) = library.scanned(index, engine.plan(), now_ms(), &tx);
+                outs.extend(engine.handle(now_ms(), input));
+                outs
+            }
         };
         for line in engine.drain_log() {
             let job = line.job.as_deref().unwrap_or("-");
@@ -247,7 +253,10 @@ async fn run(mut engine: Engine, mut library: Library, mut rx: mpsc::UnboundedRe
             }
         }
         for out in outs {
-            execute(&hub, &guider, &dir, out).await;
+            match out {
+                Out::LibraryRescan => library.scan(None, engine.plan(), &tx),
+                out => execute(&hub, &guider, &dir, out).await,
+            }
         }
     }
 }
@@ -278,6 +287,8 @@ async fn execute(hub: &Hub, guider: &GuiderLink, dir: &Path, out: Out) {
             hub.capture(&text).await;
             hub.broadcast_text(text);
         }
+        // `run` scans the library itself.
+        Out::LibraryRescan => {}
     }
 }
 
@@ -402,6 +413,51 @@ mod tests {
         assert_eq!(saved.jobs["darks"].done, vec![2]);
         let plan: Plan = serde_json::from_str(&std::fs::read_to_string(dir.join("plan.json")).unwrap()).unwrap();
         assert_eq!(plan.rev, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_library_job_runs_on_the_scanned_library() {
+        let dir = temp_dir("lib");
+        let hub = Hub::new();
+        let (ks_tx, mut ks_rx) = mpsc::channel(64);
+        *hub.kstars_msg_tx.lock().await = Some(ks_tx);
+        let mut browser = hub.subscribe();
+        let (sched, inbox) = inbox();
+        let guider = GuiderLink::spawn(hub.clone(), "ws://127.0.0.1:1".into(), Some(sched.clone()));
+        spawn(hub.clone(), dir.clone(), dir.join("captures"), guider, inbox);
+
+        // A light job that can't run tonight needs 2 bias frames; the
+        // Library job shoots them into the (empty) library.
+        let plan = json!({
+            "rigs": [{"profile": "Sim", "camera": "CCD Simulator"}],
+            "settings": {"library": {"bias": 2, "darks": 0}},
+            "jobs": [{"id": "m31", "rig": "Sim", "steps": [{"kind": {"type": "capture"}}],
+                      "frames": [{"exposure": 60, "count": 5}], "constraints": {"start_after": 4_000_000_000_000_i64}},
+                     {"id": "lib", "rig": "Sim", "kind": "library", "steps": [{"kind": {"type": "capture"}}]}]});
+        assert!(sched.from_browser(&msg("junos_sched_plan_save", json!({"req": "s", "base_rev": 0, "plan": plan}))));
+        let r = browser_until(&mut browser, "junos_sched_reply", |p| p["req"] == "s").await;
+        assert_eq!(r["ok"], true, "{r}");
+        sched.ks_attached(true);
+        sched.observe(&msg("new_connection_state", json!({"connected": true, "online": true})));
+        sched.observe(&msg("get_profiles", json!({"selectedProfile": "Sim", "profiles": []})));
+        sched.observe(&msg("new_capture_state", json!({"status": "Idle"})));
+        sched.from_browser(&msg("junos_sched_control", json!({"req": "go", "action": "start"})));
+
+        let load = kstars_until(&mut ks_rx, "capture_load_sequence_file").await;
+        let path = load["filepath"].as_str().unwrap().to_string();
+        let esq = std::fs::read_to_string(&path).unwrap();
+        let lib = dir.join("captures").join("Calibration");
+        assert!(esq.contains("<Type>Bias</Type>") && esq.contains("<Count>2</Count>"), "{esq}");
+        assert!(esq.contains(&format!("<FITSDirectory>{}</FITSDirectory>", lib.display())), "{esq}");
+        sched.observe(&msg("capture_load_sequence_file", json!({"result": true, "path": path})));
+        kstars_until(&mut ks_rx, "capture_start").await;
+        for m in [json!({"status": "Capturing"}), json!({"seqv": 2, "seqr": 2}), json!({"status": "Complete"})] {
+            sched.observe(&msg("new_capture_state", m));
+        }
+        // The rescan it asks for finds none of them: not tonight any more.
+        let s = browser_until(&mut browser, "junos_sched_state", |p| p["jobs"][1]["status"] == "aborted").await;
+        assert_eq!(s["jobs"][1]["last_error"]["code"], "library_no_progress");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

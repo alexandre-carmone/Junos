@@ -7,7 +7,8 @@
 //! sun below `light_sun_alt` for a light job with `dark`, the target above
 //! `min_alt`, above the horizon and KStars' artificial one
 //! (`artificial_horizon_get`, asked on each online edge and Start), and far
-//! enough from the Moon.
+//! enough from the Moon. A Library job also waits for a library index
+//! (`filler.rs`); with nothing eligible, the dark filler may run there.
 //!
 //! The running job's constraints are checked again after each batch and
 //! every minute: one that stops holding stops the job (`capture_stop`, the
@@ -102,7 +103,7 @@ impl Engine {
         self.why_not_at(job, self.now)
     }
 
-    fn why_not_at(&self, job: &Job, t: i64) -> Option<&'static str> {
+    pub(super) fn why_not_at(&self, job: &Job, t: i64) -> Option<&'static str> {
         let prog = self.st.jobs.get(&job.id);
         if !job.enabled {
             return Some("disabled");
@@ -116,8 +117,9 @@ impl Engine {
         if self.invalid.contains(&job.id) {
             return Some("invalid");
         }
-        if job.kind == JobKind::Library {
-            return Some("library");
+        // Its rows come from the library index (`filler.rs`).
+        if job.kind == JobKind::Library && self.library_wait() {
+            return Some("library_scan");
         }
         if prog.and_then(|p| p.cooldown_until).is_some_and(|c| c > t) {
             return Some("cooling");
@@ -150,11 +152,12 @@ impl Engine {
     }
 
     fn finished(why: Option<&str>) -> bool {
-        matches!(why, Some("disabled" | "done" | "aborted" | "error" | "invalid" | "library"))
+        matches!(why, Some("disabled" | "done" | "aborted" | "error" | "invalid"))
     }
 
     /// Start a job when the run has none.
     pub(super) fn pump(&mut self) {
+        self.filler_yield();
         if !matches!(self.run, RunState::Running | RunState::Waiting) || self.active.is_some() {
             return;
         }
@@ -176,6 +179,7 @@ impl Engine {
             // KStars' profile is asked on each online edge: no job is known
             // to be unable to run before its answer.
             None if self.world.profile.is_none() => {}
+            None if self.try_filler() => {}
             None => {
                 if self.run != RunState::Waiting {
                     self.log(LogLevel::Info, None, None, "waiting", "no job can run now");
@@ -211,7 +215,7 @@ impl Engine {
     }
 
     /// Some job could still run before dawn.
-    fn later_window(&self) -> bool {
+    pub(super) fn later_window(&self) -> bool {
         let Some((lat, lon)) = self.world.site else { return true };
         let jd = jd_of(self.now);
         let dawn = sun_crossing(jd, jd + 1.0, lat, lon, self.dawn_alt(), Crossing::Rising)

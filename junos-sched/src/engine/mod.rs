@@ -14,7 +14,8 @@
 //! scheduler (never retried); `safe_parked` after an `on_fail: stop`, too
 //! many aborts in a row or the mount parking or failing on its own;
 //! `stopped` at the end of the night. Which job runs, its constraints and
-//! the night's end are `select.rs`'s.
+//! the night's end are `select.rs`'s; Library jobs and the dark filler,
+//! which shoot the calibration library's missing frames, `filler.rs`'s.
 //!
 //! A job runs its steps in order. A failed step follows its [`Policy`]: the
 //! retry delay (× attempt with `backoff`), then the `recovery` entries in
@@ -48,6 +49,7 @@ pub mod world;
 mod capture;
 mod guider;
 mod flats;
+mod filler;
 mod select;
 mod sky;
 mod steps;
@@ -57,6 +59,8 @@ mod tests;
 mod tests_guider;
 #[cfg(test)]
 mod tests_flats;
+#[cfg(test)]
+mod tests_filler;
 #[cfg(test)]
 mod tests_night;
 #[cfg(test)]
@@ -68,10 +72,12 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::astro::twilight;
-use crate::model::{validate, FrameKind, Job, Level, OnFail, Plan, Policy, Recovery, StepKind};
+use crate::calib::CalFrame;
+use crate::model::{validate, FrameKind, Job, JobKind, Level, OnFail, Plan, Policy, Recovery, StepKind};
 pub use persist::{night_of, Alert, ErrInfo, Intent, JobProgress, JobStatus, LogLevel, LogLine, Persisted};
 use persist::{ALERT_CAP, LOG_CAP};
 use steps::{Class, Cx, Fail, MountRun, Res, StepRun};
+pub use filler::FILLER;
 pub use world::{Ev, World};
 
 /// A failure this soon after a browser's stop is the user's, not KStars'.
@@ -114,6 +120,9 @@ pub enum Input {
     PlanSave { req: Value, base_rev: u64, plan: Value },
     /// A browser sent a stop (`capture_stop`, `mount_abort`, …) to KStars.
     UserStop(String),
+    /// The calibration library after a scan: its folder, its frames, and
+    /// when the scan began (unix ms).
+    Library { dir: String, frames: Vec<CalFrame>, since: i64 },
     Tick,
 }
 
@@ -136,6 +145,9 @@ pub enum Out {
     /// A junos-guider JSON-RPC call; `id` is `"s{n}"`, answered by an
     /// `Input::GuiderReply` with the same `id`.
     GuiderRpc { id: String, method: String, params: Value },
+    /// Scan the calibration library again: frames were shot into it. The
+    /// answer is an `Input::Library` from a scan begun after this.
+    LibraryRescan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -243,6 +255,8 @@ pub struct Engine {
     rpc_seq:    u64,
     /// The job waiting for junos-guider to come back (guider.rs).
     ghold:      Option<guider::Hold>,
+    /// The library index, Library jobs' rows and the dark filler.
+    fill:       filler::Fill,
 }
 
 impl Engine {
@@ -285,6 +299,7 @@ impl Engine {
             last_pub: i64::MIN,
             rpc_seq: 0,
             ghold: None,
+            fill: filler::Fill::default(),
         };
         // A plan that failed to load is empty: its jobs' progress stays.
         e.plan_changed(false);
@@ -379,6 +394,7 @@ impl Engine {
                     self.log(LogLevel::Info, None, None, "user_stop", format!("{ty} sent from a browser"));
                 }
             }
+            Input::Library { dir, frames, since } => self.on_library(dir, frames, since),
             Input::Tick => self.tick(),
         }
         if std::mem::take(&mut self.recheck) {
@@ -671,7 +687,15 @@ impl Engine {
         if let Some(a) = &self.active {
             let old = self.plan.jobs.iter().find(|j| j.id == a.job);
             let same = new.jobs.iter().find(|j| j.id == a.job);
-            let unchanged = matches!((old, same), (Some(o), Some(n)) if o.frames == n.frames && o.steps == n.steps);
+            // A Library job's rows are the engine's; the filler is no plan job.
+            let unchanged = match (old, same) {
+                _ if a.job == FILLER => true,
+                (Some(o), Some(n)) if o.kind == JobKind::Library => {
+                    n.kind == JobKind::Library && o.rig == n.rig && o.steps == n.steps
+                }
+                (Some(o), Some(n)) => o.frames == n.frames && o.steps == n.steps,
+                _ => false,
+            };
             if !unchanged {
                 return self.reply(req, Self::refusal("running_job", "the running job's frames and steps can't change"));
             }
@@ -696,9 +720,10 @@ impl Engine {
             .collect();
         if prune {
             let ids: BTreeSet<&str> = self.plan.jobs.iter().map(|j| j.id.as_str()).collect();
-            self.st.jobs.retain(|id, _| ids.contains(id.as_str()));
+            self.st.jobs.retain(|id, _| id == FILLER || ids.contains(id.as_str()));
         }
-        for job in &self.plan.jobs {
+        // A Library job's rows are made when it starts.
+        for job in self.plan.jobs.iter().filter(|j| j.kind == JobKind::Normal) {
             self.st.jobs.entry(job.id.clone()).or_default().align(&job.frames);
         }
         self.dirty = true;
@@ -726,6 +751,7 @@ impl Engine {
         if self.ekos_guides_too(id) {
             return;
         }
+        self.synth_start(id);
         self.set_run(RunState::Running, "", "");
         self.st.active = Some(id.to_string());
         if let Some(p) = self.st.jobs.get_mut(id) {
@@ -734,7 +760,7 @@ impl Engine {
         self.dirty = true;
         self.log(LogLevel::Info, Some(id), None, "job_start", "job started");
         // Whether the cap is closed, for the sky steps to open it.
-        let cap = self.plan.jobs.iter().find(|j| j.id == id)
+        let cap = filler::job_in(&self.fill, &self.plan, id)
             .and_then(|j| self.plan.rigs.iter().find(|r| r.profile == j.rig))
             .and_then(|r| r.cap.clone());
         if let Some(cap) = cap {
@@ -761,7 +787,7 @@ impl Engine {
         let clock = self.clock();
         let (r, job_id, step) = {
             let a = self.active.as_mut()?;
-            let job = self.plan.jobs.iter().find(|j| j.id == a.job)?;
+            let job = filler::job_in(&self.fill, &self.plan, &a.job)?;
             let rig = self.plan.rigs.iter().find(|r| r.profile == job.rig);
             let prog = self.st.jobs.entry(a.job.clone()).or_default();
             let mut cx = Cx {
@@ -799,7 +825,7 @@ impl Engine {
 
     fn active_job(&self) -> Option<&Job> {
         let a = self.active.as_ref()?;
-        self.plan.jobs.iter().find(|j| j.id == a.job)
+        filler::job_in(&self.fill, &self.plan, &a.job)
     }
 
     fn step_kind(&self) -> Option<StepKind> {
@@ -1117,6 +1143,7 @@ impl Engine {
             if let Some(p) = self.st.jobs.get_mut(&a.job) {
                 p.status = status;
             }
+            self.synth_over(&a.job, status);
         }
         if forget {
             self.st.active = None;
@@ -1363,6 +1390,8 @@ impl Engine {
             "row": b.row, "planned": b.planned, "seqv": b.seqv, "expv": self.world.expv.filter(|_| b.exposing),
         }));
         let jobs: Vec<Value> = self.plan.jobs.iter().map(|job| {
+            // A running Library job's rows are the ones it shoots.
+            let job = filler::job_in(&self.fill, &self.plan, &job.id).unwrap_or(job);
             let mut p = self.st.jobs.get(&job.id).cloned().unwrap_or_default();
             p.align(&job.frames);
             let running = self.active.as_ref().is_some_and(|a| a.job == job.id);
