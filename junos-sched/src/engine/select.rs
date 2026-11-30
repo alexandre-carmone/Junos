@@ -17,6 +17,7 @@
 //! mount parks with `park_at_end`, the run is stopped. The mount parking or
 //! reporting an error on its own during the run parks the rig safely.
 
+use super::flats;
 use super::sky::sep_deg;
 use super::steps::StepRun;
 use super::{Engine, JobStatus, LogLevel, Phase, RunState};
@@ -55,6 +56,9 @@ pub fn constraint(
     }
     if c.start_after.is_some_and(|s| t < s) {
         return Some("too_early");
+    }
+    if let Some(why) = flats::sky_constraint(job, t, site) {
+        return why;
     }
     let dark = c.dark && job.frames.iter().any(|f| f.kind == FrameKind::Light);
     let target = job.target.as_ref().filter(|_| c.min_alt.is_some() || c.horizon || c.moon_sep.is_some());
@@ -118,6 +122,12 @@ impl Engine {
         if prog.and_then(|p| p.cooldown_until).is_some_and(|c| c > t) {
             return Some("cooling");
         }
+        if prog.and_then(|p| p.sky_until).is_some_and(|u| u > t) {
+            return Some("sky_wait");
+        }
+        if self.after_dawn(job, t) {
+            return Some("dawn");
+        }
         if !self.world.attached {
             return Some("kstars_away");
         }
@@ -152,7 +162,7 @@ impl Engine {
         let pick = prefer
             .and_then(|id| self.plan.jobs.iter().find(|j| j.id == id))
             .filter(|j| self.why_not(j).is_none())
-            .or_else(|| self.plan.jobs.iter().find(|j| self.why_not(j).is_none()))
+            .or_else(|| self.job_order().into_iter().find(|j| self.why_not(j).is_none()))
             .map(|j| j.id.clone());
         match pick {
             Some(id) => {
@@ -181,7 +191,7 @@ impl Engine {
         if !matches!(self.run, RunState::Running | RunState::Waiting) {
             return;
         }
-        if self.world.site.is_some_and(|s| is_dawn(self.now, s, &self.plan.settings)) {
+        if self.world.site.is_some_and(|s| is_dawn(self.now, s, &self.plan.settings)) && !self.dawn_flats() {
             return self.end_night("dawn", "dawn");
         }
         if self.run == RunState::Waiting && self.active.is_none() && !self.later_window() {
@@ -204,7 +214,7 @@ impl Engine {
     fn later_window(&self) -> bool {
         let Some((lat, lon)) = self.world.site else { return true };
         let jd = jd_of(self.now);
-        let dawn = sun_crossing(jd, jd + 1.0, lat, lon, self.plan.settings.dawn_sun_alt, Crossing::Rising)
+        let dawn = sun_crossing(jd, jd + 1.0, lat, lon, self.dawn_alt(), Crossing::Rising)
             .map_or(self.now + 86_400_000, ms_of);
         let mut t = self.now + SAMPLE_MS;
         while t < dawn {

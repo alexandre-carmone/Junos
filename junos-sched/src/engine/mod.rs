@@ -47,6 +47,7 @@ pub mod world;
 
 mod capture;
 mod guider;
+mod flats;
 mod select;
 mod sky;
 mod steps;
@@ -54,6 +55,8 @@ mod steps;
 mod tests;
 #[cfg(test)]
 mod tests_guider;
+#[cfg(test)]
+mod tests_flats;
 #[cfg(test)]
 mod tests_night;
 #[cfg(test)]
@@ -917,6 +920,11 @@ impl Engine {
         match (tag, res) {
             (_, Res::Pending) => {}
             (_, Res::Pause(code, reason)) => self.pause(code, &reason, LogLevel::Warn),
+            (_, Res::Condition(code, text)) => {
+                let job = self.active.as_ref().map(|a| a.job.clone());
+                self.log(LogLevel::Info, job.as_deref(), None, code, text);
+                self.deactivate(JobStatus::Idle, true);
+            }
             (Tag::Run, Res::Done) => self.step_done(false),
             (Tag::Run, Res::Fail(f)) => self.step_failed(f),
             (Tag::Delay, _) => self.next_recovery(0),

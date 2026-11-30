@@ -70,6 +70,9 @@ pub struct JobProgress {
     /// Unix ms.
     pub cooldown_until: Option<i64>,
     pub last_error:     Option<ErrInfo>,
+    /// A sky flat job found the sky too dark or too bright: it waits for
+    /// the next twilight, after this (unix ms).
+    pub sky_until:      Option<i64>,
 }
 
 impl JobProgress {

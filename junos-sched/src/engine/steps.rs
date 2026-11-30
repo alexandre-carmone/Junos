@@ -69,6 +69,9 @@ pub enum Res {
     /// Something outside the scheduler took over (a capture stopped from
     /// KStars): pause the run, never retry. (reason code, in English)
     Pause(&'static str, String),
+    /// The job's conditions stopped holding (a sky flat's sky too dark):
+    /// it stops and goes back to idle, not an abort. (code, in English)
+    Condition(&'static str, String),
 }
 
 /// What a step sees and may touch.
@@ -182,12 +185,12 @@ impl Sky {
             return false;
         }
         match self {
-            // The next batch's row is a light.
+            // The next batch's row is a light, or a sky flat.
             Sky::Capture => {
                 let frames = &cx.job.frames;
                 (0..frames.len())
                     .find(|&i| cx.prog.done.get(i).copied().unwrap_or(0) < frames[i].count)
-                    .is_some_and(|i| frames[i].kind == FrameKind::Light)
+                    .is_some_and(|i| frames[i].kind == FrameKind::Light || super::flats::is_sky_frame(&frames[i]))
             }
             _ => true,
         }

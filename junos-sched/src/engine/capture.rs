@@ -27,6 +27,7 @@
 use serde_json::json;
 
 use super::guider::JunosCap;
+use super::flats::{self, SkyWatch};
 use super::steps::{Accept, Cx, Fail, Res};
 use super::world::{Ev, World};
 use super::Out;
@@ -86,6 +87,8 @@ pub struct CaptureRun {
     idle_at:       Option<i64>,
     /// The job guides with junos-guider.
     junos:         Option<JunosCap>,
+    /// A sky flat batch's watchdogs (`flats.rs`).
+    sky:           Option<SkyWatch>,
 }
 
 impl CaptureRun {
@@ -103,6 +106,7 @@ impl CaptureRun {
             temp_since:    None,
             idle_at:       None,
             junos:         JunosCap::new(cx),
+            sky:           None,
         };
         run.next(cx);
         run
@@ -145,6 +149,7 @@ impl CaptureRun {
         if frame.kind == FrameKind::Light {
             esq.target_name = cx.job.target.as_ref().map(|t| t.name.clone()).filter(|n| !n.is_empty());
         }
+        flats::point(&mut esq, frame, cx);
         let mut head = cx.job.head.clone();
         if junos {
             // junos-guider dithers between batches; Capture must not, nor
@@ -168,6 +173,7 @@ impl CaptureRun {
         self.frame_ms = ((frame.exposure + frame.delay_s as f64) * 1000.0) as i64;
         self.temp_since = None;
         self.idle_at = None;
+        self.sky = SkyWatch::new(frame, cx.now);
         self.phase = Phase::Loading { until: cx.now + LOAD_WAIT_MS };
     }
 
@@ -323,6 +329,9 @@ impl CaptureRun {
                 }
             },
             _ => {}
+        }
+        if let Some(r) = self.sky.as_mut().and_then(|w| w.on(cx, ev)) {
+            return r;
         }
         if self.idle_at.is_some_and(|t| cx.now - t >= IDLE_GRACE_MS) {
             return Res::Pause("outside_stop", "Capture was stopped outside the scheduler".into());
