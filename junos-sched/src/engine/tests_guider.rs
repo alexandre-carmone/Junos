@@ -612,6 +612,36 @@ fn a_held_job_skipped_or_deleted_is_not_charged() {
 }
 
 #[test]
+fn a_held_job_turned_off_is_not_charged() {
+    // A second job guided by junos-guider keeps the run waiting.
+    let mut p = junos_plan(vec![StepKind::Focus, StepKind::Guide, StepKind::Capture], 5, 5);
+    let mut b = p.jobs[0].clone();
+    b.id = "b".into();
+    p.jobs.push(b);
+    let mut h = running(p);
+    h.ks("new_focus_state", json!({"status": "In Progress"}));
+    h.ks("new_focus_state", json!({"status": "Complete"}));
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    h.run_batch();
+    h.seqv(1, 5);
+    h.gdetach();
+    h.capture("Idle");
+    let mut p = h.e.plan().clone();
+    p.jobs[0].enabled = false;
+    let rev = p.rev;
+    h.input(Input::PlanSave { req: json!(1), base_rev: rev, plan: serde_json::to_value(&p).unwrap() });
+    assert_eq!(h.reply()["ok"], true);
+    h.advance(300);
+    assert_eq!(h.state()["run"], "waiting");
+    let j = job(&h);
+    assert_eq!((j["aborts"].as_u64(), j["last_error"].is_null()), (Some(0), true));
+    assert_eq!(h.e.persisted().consecutive_aborts, 0);
+}
+
+#[test]
 fn no_hold_during_a_park_and_wait() {
     let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5);
     p.jobs[0].steps[1].policy = Some(Policy {

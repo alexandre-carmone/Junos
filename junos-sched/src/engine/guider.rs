@@ -469,7 +469,7 @@ impl Engine {
     /// it aborts. The hold goes, and the job re-enters at its first step,
     /// when KStars leaves or Ekos goes offline meanwhile (the pointing is no
     /// longer known), and with no abort when another job starts or the job
-    /// is skipped, reset or deleted.
+    /// is skipped, reset, turned off or deleted.
     pub(super) fn guider_hold(&mut self) {
         if let Some(h) = &self.ghold {
             if !matches!(self.run, RunState::Running | RunState::Waiting | RunState::Suspended) {
@@ -537,9 +537,9 @@ impl Engine {
         }
     }
 
-    /// The job a hold waits for left the plan.
+    /// The job a hold waits for left the plan or was turned off.
     pub(super) fn prune_hold(&mut self) {
-        if self.ghold.as_ref().is_some_and(|h| !self.plan.jobs.iter().any(|j| j.id == h.job)) {
+        if self.ghold.as_ref().is_some_and(|h| !self.plan.jobs.iter().any(|j| j.id == h.job && j.enabled)) {
             self.ghold = None;
         }
     }
