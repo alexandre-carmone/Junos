@@ -2250,6 +2250,7 @@
   "jsched_set_library": "Bibliothèque de calibration",
   "jsched_set_filler": "Combler les temps morts avec les darks et bias manquants, dès",
   "jsched_set_filler_hint": "Seulement si l'équipement peut faire des darks : un cache dans le train, ou un obturateur.",
+  "jsched_filler_job": "Remplissage darks / bias",
   "jsched_set_library_dir": "Dossier (vide : captures/Calibration)",
   "jsched_set_darks": "Darks par série",
   "jsched_set_bias": "Bias par série",

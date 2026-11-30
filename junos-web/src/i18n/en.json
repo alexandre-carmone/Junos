@@ -2160,6 +2160,7 @@
   "jsched_set_library": "Calibration library",
   "jsched_set_filler": "Fill idle time with missing darks and bias, gaps from",
   "jsched_set_filler_hint": "Only when the rig can shoot darks: a cap in the train, or a shutter.",
+  "jsched_filler_job": "Dark filler",
   "jsched_set_library_dir": "Folder (empty: captures/Calibration)",
   "jsched_set_darks": "Darks per set",
   "jsched_set_bias": "Bias per set",

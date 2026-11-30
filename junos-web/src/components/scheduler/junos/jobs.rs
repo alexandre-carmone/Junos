@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use serde_json::Value;
 use wasm_bindgen::JsCast;
 
-use junos_sched::model::{Job, Plan};
+use junos_sched::model::{Job, Plan, Step, StepKind};
 
 use crate::compat::SiteSnapshot;
 use crate::components::form::{CARD, CARD_TITLE, CHECK};
@@ -88,9 +88,31 @@ pub fn JunosJobs(
                         .collect::<Vec<_>>()
                         .into_any()
                 }}
+                {move || filler_card(state, now, tr())}
             </div>
         </div>
     }
+}
+
+/// The dark filler while it runs: no plan job, so a card of its own with
+/// what it is doing (its one Capture step and the batch).
+fn filler_card(state: RwSignal<Value>, now: RwSignal<f64>, tr: &'static Translations) -> Option<impl IntoView> {
+    let (a, b) = state.with(|s| {
+        (s["active"]["job"].as_str() == Some(junos_sched::engine::FILLER)).then(|| (s["active"].clone(), s["batch"].clone()))
+    })?;
+    let steps = [Step::new(StepKind::Capture)];
+    Some(view! {
+        <div class="rounded-lg border border-accent-cyan-dim bg-bg-elev-2 p-3 flex flex-col gap-1.5">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="flex-1 min-w-0 truncate font-semibold text-text-blue-bright">{tr.jsched_filler_job}</span>
+                <span class=format!("shrink-0 text-sm {}", job_status_label(tr, "running").1)>
+                    {job_status_label(tr, "running").0}
+                </span>
+            </div>
+            <span class="text-xs text-text-muted">{tr.jsched_reason_filler}</span>
+            {active_view(tr, &a, &b, now.get(), &steps)}
+        </div>
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,37 +186,7 @@ fn job_card(
 
     // The step the run is on, when this job is the active one.
     let steps = job.steps.clone();
-    let active_line = move || active.get().map(|(a, b)| {
-        let tag = a["kind"].as_str().unwrap_or_default().to_string();
-        let step = a["step"].as_u64().map(|s| format!("{}. ", s + 1)).unwrap_or_default();
-        let label = Some(kind_label(tr, &tag)).filter(|l| *l != "?").map(str::to_string)
-            .or_else(|| a["step"].as_u64().and_then(|s| steps.get(s as usize))
-                .map(|s| kind_label(tr, super::labels::kind_tag(&s.kind)).to_string()))
-            .unwrap_or(tag);
-        let attempt = match (a["attempt"].as_u64(), a["of"].as_u64()) {
-            // From the first retry on: a first attempt is the normal case.
-            (Some(n), Some(of)) if n > 1 => Some(format!("{} {n}/{of}", tr.jsched_attempt)),
-            _ => None,
-        };
-        let recovering = a["recovering"].as_bool().unwrap_or(false)
-            || a["recovering"].as_str().is_some_and(|s| !s.is_empty());
-        let deadline = to_ms(&a["deadline"]).map(|d| countdown(d - now.get()));
-        let detail = detail_text(tr, &a);
-        let batch = match (b["row"].as_u64(), b["seqv"].as_u64(), b["planned"].as_u64()) {
-            (Some(row), Some(seqv), Some(planned)) => Some(format!("#{} {seqv}/{planned}", row + 1)),
-            _ => None,
-        };
-        view! {
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                <span class="text-accent-cyan font-semibold">{format!("\u{25b6} {step}{label}")}</span>
-                {attempt.map(|s| view! { <span class="font-mono text-state-warn">{s}</span> })}
-                {recovering.then(|| view! { <span class="text-state-warn">{tr.jsched_recovering}</span> })}
-                {batch.map(|s| view! { <span class="font-mono text-text-muted">{s}</span> })}
-                {deadline.map(|s| view! { <span class="font-mono text-text-muted">{format!("\u{23f1} {s}")}</span> })}
-                {detail.map(|s| view! { <span class="text-text-muted">{s}</span> })}
-            </div>
-        }
-    });
+    let active_line = move || active.get().map(|(a, b)| active_view(tr, &a, &b, now.get(), &steps));
 
     // Why it doesn't run, its last error, its cooldown and aborts.
     let notes = move || st.with(|s| {
@@ -274,6 +266,40 @@ fn job_card(
                 <button class="btn btn-ghost btn--sm" title=tr.jsched_skip_hint
                         on:click=move |_| ctl.control("skip_job", Some(&id_skip))>{tr.jsched_skip_job}</button>
             </div>
+        </div>
+    }
+}
+
+/// What the active job is doing: its step, attempt, recovery, batch,
+/// deadline and detail (`junos_sched_state.active` and `.batch`).
+fn active_view(tr: &'static Translations, a: &Value, b: &Value, now: f64, steps: &[Step]) -> impl IntoView + use<> {
+    let tag = a["kind"].as_str().unwrap_or_default().to_string();
+    let step = a["step"].as_u64().map(|s| format!("{}. ", s + 1)).unwrap_or_default();
+    let label = Some(kind_label(tr, &tag)).filter(|l| *l != "?").map(str::to_string)
+        .or_else(|| a["step"].as_u64().and_then(|s| steps.get(s as usize))
+            .map(|s| kind_label(tr, super::labels::kind_tag(&s.kind)).to_string()))
+        .unwrap_or(tag);
+    let attempt = match (a["attempt"].as_u64(), a["of"].as_u64()) {
+        // From the first retry on: a first attempt is the normal case.
+        (Some(n), Some(of)) if n > 1 => Some(format!("{} {n}/{of}", tr.jsched_attempt)),
+        _ => None,
+    };
+    let recovering = a["recovering"].as_bool().unwrap_or(false)
+        || a["recovering"].as_str().is_some_and(|s| !s.is_empty());
+    let deadline = to_ms(&a["deadline"]).map(|d| countdown(d - now));
+    let detail = detail_text(tr, a);
+    let batch = match (b["row"].as_u64(), b["seqv"].as_u64(), b["planned"].as_u64()) {
+        (Some(row), Some(seqv), Some(planned)) => Some(format!("#{} {seqv}/{planned}", row + 1)),
+        _ => None,
+    };
+    view! {
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+            <span class="text-accent-cyan font-semibold">{format!("\u{25b6} {step}{label}")}</span>
+            {attempt.map(|s| view! { <span class="font-mono text-state-warn">{s}</span> })}
+            {recovering.then(|| view! { <span class="text-state-warn">{tr.jsched_recovering}</span> })}
+            {batch.map(|s| view! { <span class="font-mono text-text-muted">{s}</span> })}
+            {deadline.map(|s| view! { <span class="font-mono text-text-muted">{format!("\u{23f1} {s}")}</span> })}
+            {detail.map(|s| view! { <span class="text-text-muted">{s}</span> })}
         </div>
     }
 }
