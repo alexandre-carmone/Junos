@@ -139,6 +139,9 @@ pub fn why_not_text(tr: &'static Translations, v: &Value) -> Option<String> {
         "horizon" => tr.jsched_why_horizon,
         "moon" => tr.jsched_why_moon,
         "guider_away" => tr.jsched_why_guider_away,
+        "sky_window" => tr.jsched_why_sky_window,
+        "sky_wait" => tr.jsched_why_sky_wait,
+        "dawn" => tr.jsched_why_dawn,
         other => return Some(other.to_string()),
     };
     Some(label.to_string())

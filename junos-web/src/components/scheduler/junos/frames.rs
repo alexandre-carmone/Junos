@@ -137,7 +137,15 @@ pub fn RowOptions(frames: RwSignal<Vec<SeqFrame>>, lang: RwSignal<Lang>) -> impl
                 } else {
                     CHIP.to_string()
                 }
-                on:click=move |_| set_source(frames, idx, |s| if !is(s) { *s = make() })>
+                on:click=move |_| frames.update(|fs| if let Some(f) = fs.get_mut(idx) {
+                    if !is(&f.flat_source) {
+                        f.flat_source = make();
+                        // A sky flat follows the sky's brightness: ADU only.
+                        if matches!(f.flat_source, FlatSource::Sky { .. }) {
+                            f.flat_adu_mode = true;
+                        }
+                    }
+                })>
             {move || label(tr())}
         </button>
     };

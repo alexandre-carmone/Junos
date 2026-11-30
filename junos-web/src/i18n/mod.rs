@@ -445,7 +445,7 @@ translations! {
     jsched_why_profile_unknown, jsched_why_other_profile,
     jsched_why_kstars_away, jsched_why_ekos_offline, jsched_why_too_late, jsched_why_too_early, jsched_why_no_site,
     jsched_why_daylight, jsched_why_below_alt, jsched_why_horizon, jsched_why_moon, jsched_why_guider_away,
-    jsched_reason_restart_wait,
+    jsched_why_sky_window, jsched_why_sky_wait, jsched_why_dawn, jsched_reason_restart_wait,
     jsched_reason_restart_paused, jsched_reason_restart_timeout, jsched_reason_kstars_scheduler,
     jsched_reason_user_stop, jsched_reason_user_pause, jsched_reason_wait_online, jsched_reason_browser_stop,
     jsched_reason_outside_stop, jsched_reason_park_failed, jsched_reason_step_failed, jsched_reason_abort_streak,
