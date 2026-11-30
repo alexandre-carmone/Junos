@@ -2,7 +2,8 @@
 //!
 //! List order is priority. A job is eligible when it is enabled, not done,
 //! aborted or in error, valid, not cooling down, on the running KStars
-//! profile, and its constraints hold ([`constraint`]): the time window, the
+//! profile, with junos-guider attached when it guides the job, and its
+//! constraints hold ([`constraint`]): the time window, the
 //! sun below `light_sun_alt` for a light job with `dark`, the target above
 //! `min_alt`, above the horizon and KStars' artificial one
 //! (`artificial_horizon_get`, asked on each online edge and Start), and far
@@ -10,7 +11,7 @@
 //!
 //! The running job's constraints are checked again after each batch and
 //! every minute: one that stops holding stops the job (`capture_stop`, the
-//! engine's own) and leaves it idle — a condition, not an abort, so it may
+//! engine's own, and junos-guider's `stop_capture`) and leaves it idle — a condition, not an abort, so it may
 //! run again when it holds. The night ends at dawn (the sun rising past
 //! `dawn_sun_alt`), or once nothing could run before it: guiding stops, the
 //! mount parks with `park_at_end`, the run is stopped. The mount parking or
@@ -128,6 +129,9 @@ impl Engine {
             Some(p) if *p != job.rig => return Some("other_profile"),
             _ => {}
         }
+        if self.guider_away(job) {
+            return Some("guider_away");
+        }
         self.constraints(job, t)
     }
 
@@ -193,6 +197,7 @@ impl Engine {
         self.log(LogLevel::Info, Some(&id), None, "condition", format!("stopped: {code}; it runs again once its constraints hold"));
         self.deactivate(JobStatus::Idle, true);
         self.stop_capture();
+        self.stop_guider();
     }
 
     /// Some job could still run before dawn.
@@ -204,7 +209,7 @@ impl Engine {
         let mut t = self.now + SAMPLE_MS;
         while t < dawn {
             let open = self.plan.jobs.iter().any(|j| {
-                matches!(self.why_not_at(j, t), None | Some("profile_unknown" | "kstars_away" | "ekos_offline"))
+                matches!(self.why_not_at(j, t), None | Some("profile_unknown" | "kstars_away" | "ekos_offline" | "guider_away"))
             });
             if open {
                 return true;

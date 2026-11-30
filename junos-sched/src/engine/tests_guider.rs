@@ -374,3 +374,96 @@ fn a_meridian_flip_stops_the_guider_then_guides_again() {
     assert_eq!(count_of(&h.run_batch()), 3);
     assert_eq!(job(&h)["done"], json!([2]));
 }
+
+// ── junos-guider away ──────────────────────────────────────────────────
+
+impl H {
+    fn gdetach(&mut self) {
+        self.input(Input::Guider(json!({"type": "guider_state", "payload": {"attached": false}}).to_string()));
+    }
+}
+
+/// Focus, Guide, then 2 of 5 frames shot.
+fn focused_guided_capture() -> H {
+    let mut h = running(junos_plan(vec![StepKind::Focus, StepKind::Guide, StepKind::Capture], 5, 5));
+    h.ks("new_focus_state", json!({"status": "In Progress"}));
+    h.ks("new_focus_state", json!({"status": "Complete"}));
+    let (id, _) = h.call("guide");
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    h.run_batch();
+    h.seqv(1, 5);
+    h.seqv(2, 5);
+    h
+}
+
+#[test]
+fn junos_guider_away_mid_batch_then_back_guides_again() {
+    let mut h = focused_guided_capture();
+    h.gdetach();
+    assert!(types(&h.sent()).contains(&"capture_stop".to_string()));
+    assert!(h.has_log("guider_away"));
+    assert_eq!(h.state()["run"], "waiting");
+    assert_eq!(job(&h)["why_not"], "guider_away");
+    h.capture("Idle");
+    h.advance(240);
+    assert_eq!(h.state()["run"], "waiting");
+    h.take();
+    h.gstate("Stopped");
+    // Back at the Guide step, not the Focus one; the counts kept.
+    assert_eq!(h.step_kind(), "guide");
+    let outs = h.take();
+    assert!(!outs.iter().any(|o| matches!(o, Out::Ks(t) if t.contains("focus_start"))));
+    let id = outs.iter().find_map(|o| match o {
+        Out::GuiderRpc { id, method, .. } if method == "guide" => Some(id.clone()),
+        _ => None,
+    }).expect("guiding again");
+    h.gok(&id);
+    h.gstate("Guiding");
+    h.settled();
+    assert_eq!(count_of(&h.run_batch()), 3);
+    assert_eq!(job(&h)["done"], json!([2]));
+}
+
+#[test]
+fn junos_guider_away_five_minutes_aborts_the_job() {
+    let mut h = focused_guided_capture();
+    h.gdetach();
+    h.capture("Idle");
+    h.advance(299);
+    assert_eq!(job(&h)["aborts"], 0);
+    h.advance(1);
+    assert_eq!(job(&h)["aborts"], 1);
+    assert_eq!(job(&h)["last_error"]["code"], "guider_gone");
+    assert!(job(&h)["cooldown_until"].is_number());
+    // Back later: the job cools down, then starts over from its first step.
+    h.gstate("Stopped");
+    assert_eq!(h.state()["run"], "waiting");
+    assert_eq!(job(&h)["why_not"], "cooling");
+}
+
+#[test]
+fn a_job_guided_by_an_absent_junos_guider_waits_for_it() {
+    let mut h = H::new(junos_plan(vec![StepKind::Guide, StepKind::Capture], 2, 1));
+    h.online();
+    h.start_run();
+    assert_eq!(h.state()["run"], "waiting");
+    assert_eq!(job(&h)["why_not"], "guider_away");
+    // The night is not over for it.
+    h.advance(120);
+    assert_eq!(h.state()["run"], "waiting");
+    h.gstate("Stopped");
+    h.call("guide");
+}
+
+#[test]
+fn a_job_stopped_by_its_constraints_stops_junos_guider() {
+    let mut p = junos_plan(vec![StepKind::Guide, StepKind::Capture], 5, 5);
+    p.jobs[0].constraints.end_before = Some(super::tests::T0 + 120_000);
+    let mut h = guided(p);
+    h.run_batch();
+    h.advance(150);
+    assert!(h.has_log("condition"));
+    assert!(h.calls().iter().any(|c| c.1 == "stop_capture"));
+}

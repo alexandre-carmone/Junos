@@ -238,6 +238,8 @@ pub struct Engine {
     last_pub:   i64,
     /// The last junos-guider call id's number (guider.rs).
     rpc_seq:    u64,
+    /// The job waiting for junos-guider to come back (guider.rs).
+    ghold:      Option<guider::Hold>,
 }
 
 impl Engine {
@@ -279,6 +281,7 @@ impl Engine {
             last_state: String::new(),
             last_pub: i64::MIN,
             rpc_seq: 0,
+            ghold: None,
         };
         // A plan that failed to load is empty: its jobs' progress stays.
         e.plan_changed(false);
@@ -378,6 +381,7 @@ impl Engine {
         if std::mem::take(&mut self.recheck) {
             self.check_active();
         }
+        self.guider_hold();
         self.pump();
         self.flush();
         std::mem::take(&mut self.out)
@@ -742,7 +746,8 @@ impl Engine {
             phase:   Phase::Delay { until: self.clock() },
             lost:    false,
         });
-        self.start_step(0);
+        let first = self.held_step(id);
+        self.start_step(first);
     }
 
     // ── Steps and their policy ─────────────────────────────────────────
@@ -1047,6 +1052,11 @@ impl Engine {
     /// Count an abort; `false` when it ended the run (too many in a row).
     fn count_abort(&mut self, f: &Fail) -> bool {
         let Some(id) = self.active.as_ref().map(|a| a.job.clone()) else { return false };
+        self.count_abort_of(id, f)
+    }
+
+    /// `count_abort` for job `id`, active or not.
+    fn count_abort_of(&mut self, id: String, f: &Fail) -> bool {
         let max = self.plan.settings.max_aborts_per_job;
         let p = self.st.jobs.entry(id.clone()).or_default();
         p.aborts += 1;

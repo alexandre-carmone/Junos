@@ -23,14 +23,17 @@
 //! A junos rig's job refuses to start while Ekos' Guide module is connected
 //! (its status neither empty nor `Disconnected`): Ekos would drive the same
 //! daemon (CLAUDE.md pitfall 22) and fight the scheduler's calls.
+//!
+//! Also here: the Capture step's part with junos-guider (`JunosCap`), and
+//! the job left waiting while the daemon is away (`Engine::guider_hold`).
 
 use serde_json::{json, Value};
 
 use super::persist::{ErrInfo, JobStatus, LogLevel};
-use super::steps::{Cx, Fail, Res, EXPECT_STOP_MS};
+use super::steps::{Class, Cx, Fail, Res, EXPECT_STOP_MS};
 use super::world::{Ev, World};
-use super::{Engine, Out};
-use crate::model::{FrameKind, Guider, Job, Rig, Settle, StepKind};
+use super::{Engine, Out, RunState, LEFT_COOLDOWN_MIN};
+use crate::model::{FrameKind, Guider, Job, Recovery, Rig, Settle, StepKind};
 
 /// `set_connected` may take this long (the INDI gear).
 const CONNECT_MS: i64 = 180_000;
@@ -417,7 +420,81 @@ impl JunosCap {
     }
 }
 
+// ── junos-guider away ─────────────────────────────────────────────────
+
+/// junos-guider away this long while its job waits: the job aborts.
+const AWAY_MS: i64 = 5 * 60_000;
+
+/// A job left when junos-guider went away, re-entered at its Guide step
+/// when it comes back.
+pub struct Hold {
+    job:   String,
+    since: i64,
+}
+
 impl Engine {
+    /// The job needs junos-guider, which is away (its `why_not`).
+    pub(super) fn guider_away(&self, job: &Job) -> bool {
+        !self.world.guider && junos_guided(job, self.plan.rigs.iter().find(|r| r.profile == job.rig))
+    }
+
+    /// junos-guider going away from a running job guided by it, at its
+    /// Guide step or later (a Guide recovery included): Capture stops and
+    /// the job waits, idle, its counts kept (other jobs may run). Back
+    /// within 5 min, the job runs again from its Guide step; else it aborts.
+    pub(super) fn guider_hold(&mut self) {
+        if let Some(h) = &self.ghold {
+            if !matches!(self.run, RunState::Running | RunState::Waiting | RunState::Suspended) {
+                self.ghold = None;
+            } else if !self.world.guider && self.now - h.since >= AWAY_MS {
+                let id = h.job.clone();
+                self.ghold = None;
+                if self.st.active.as_deref() == Some(id.as_str()) {
+                    self.st.active = None;
+                }
+                let f = Fail { class: Class::Step, code: "guider_gone", text: "junos-guider was away for 5 minutes".into() };
+                if self.count_abort_of(id.clone(), &f) && self.st.jobs.get(&id).is_some_and(|p| p.status != JobStatus::Aborted) {
+                    if let Some(p) = self.st.jobs.get_mut(&id) {
+                        p.cooldown_until = Some(self.now + LEFT_COOLDOWN_MIN as i64 * 60_000);
+                    }
+                    self.log(LogLevel::Warn, Some(&id), None, "job_cooldown",
+                        format!("job aborted: {}; again in {LEFT_COOLDOWN_MIN} min", f.text));
+                }
+            }
+        }
+        if self.world.guider || self.run != RunState::Running {
+            return;
+        }
+        let (Some(a), Some(job)) = (&self.active, self.active_job()) else { return };
+        if !junos_guided(job, self.plan.rigs.iter().find(|r| r.profile == job.rig)) {
+            return;
+        }
+        let first = job.steps.iter().position(|s| s.kind == StepKind::Guide).unwrap_or(0);
+        let guide_recovery = matches!(&a.phase, super::Phase::Recover { list, idx, .. } if matches!(list.get(*idx), Some(Recovery::Guide { .. })));
+        if a.step < first && !guide_recovery {
+            return;
+        }
+        let id = a.job.clone();
+        self.log(LogLevel::Warn, Some(&id), None, "guider_away", "junos-guider went away: the job waits for it, 5 min at most");
+        self.stop_capture();
+        self.deactivate(JobStatus::Idle, false);
+        self.ghold = Some(Hold { job: id, since: self.now });
+    }
+
+    /// The step job `id` starts at: its Guide step when it waited for
+    /// junos-guider, else the first.
+    pub(super) fn held_step(&mut self, id: &str) -> usize {
+        match self.ghold.take() {
+            Some(h) if h.job == id => {
+                self.log(LogLevel::Info, Some(id), None, "guider_back", "junos-guider is back: guiding again");
+                self.active_job()
+                    .and_then(|j| j.steps.iter().position(|s| s.kind == StepKind::Guide))
+                    .unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
     /// junos-guider text: fold it, then hand the events to the steps.
     pub(super) fn guider_input(&mut self, text: &str) {
         for ev in self.world.apply_guider(text) {
