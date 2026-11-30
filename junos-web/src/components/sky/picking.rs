@@ -15,7 +15,7 @@ use crate::astro;
 use crate::catalog::CatalogData;
 use crate::coords::{J2000, JNow};
 use crate::dso_catalog::{DsoCatalogData, DsoType};
-use crate::ephemeris;
+use crate::ephemeris::{self, PlanetName};
 use crate::i18n::Lang;
 
 use super::dso_index::DsoIndex;

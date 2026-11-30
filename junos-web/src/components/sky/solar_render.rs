@@ -5,7 +5,7 @@
 //! branch (deferred).
 
 use crate::astro;
-use crate::ephemeris;
+use crate::ephemeris::{self, PlanetName};
 use crate::i18n::Lang;
 
 use super::gpu::layers::dso::DsoInstance;

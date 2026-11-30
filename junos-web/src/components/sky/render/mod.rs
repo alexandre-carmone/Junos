@@ -20,7 +20,7 @@ use crate::astro;
 use crate::catalog::CatalogData;
 use crate::coords::{JNow, J2000};
 use crate::dso_catalog::{DsoCatalogData, DsoType};
-use crate::ephemeris;
+use crate::ephemeris::{self, PlanetName};
 use crate::i18n::{constellation_name, t};
 
 use super::dso_index::DsoIndex;
