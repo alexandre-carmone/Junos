@@ -487,6 +487,8 @@ translations! {
     jsched_set_temp_tol, jsched_lib_today, jsched_lib_days, jsched_lib_not_scanned, jsched_lib_complete, jsched_lib_missing_n,
     jsched_lib_sets_n, jsched_lib_details, jsched_lib_scanning, jsched_lib_rescan, jsched_lib_missing, jsched_lib_nothing_missing,
     jsched_lib_old, jsched_lib_sets, jsched_lib_empty, jsched_lib_hint, jsched_lib_add_job, jsched_lib_update_job,
+    // Scheduler › Junos mode: job card actions
+    jsched_reset_confirm, jsched_reset_active, jsched_unskip_job, jsched_unskip_hint, jsched_enabled_active_hint,
 }
 
 // ── Loader ───────────────────────────────────────────────────────────────────

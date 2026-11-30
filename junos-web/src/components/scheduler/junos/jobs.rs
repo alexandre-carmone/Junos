@@ -138,7 +138,12 @@ fn job_card(
             (s["active"]["job"].as_str() == Some(id.as_str())).then(|| (s["active"].clone(), s["batch"].clone()))
         }))
     };
-    let status = move || st.with(|s| s["status"].as_str().unwrap_or_default().to_string());
+    // A skipped job is `aborted` with `skipped` set.
+    let status = move || st.with(|s| match s["status"].as_str().unwrap_or_default() {
+        "aborted" if s["skipped"].as_bool() == Some(true) => "skipped".to_string(),
+        other => other.to_string(),
+    });
+    let is_active = move || active.with(Option::is_some);
 
     let where_ = match &job.target {
         Some(target) => format!("{} {}", fmt_ra(target.ra_h * 15.0), fmt_dec(target.dec_deg)),
@@ -191,7 +196,8 @@ fn job_card(
     // Why it doesn't run, its last error, its cooldown and aborts.
     let notes = move || st.with(|s| {
         let why = why_not_text(tr, &s["why_not"]);
-        let err = reason_text(&s["last_error"]);
+        // A skip's "skipped" says no more than the status.
+        let err = Some(&s["last_error"]).filter(|_| s["skipped"].as_bool() != Some(true)).and_then(reason_text);
         let cooldown = to_ms(&s["cooldown_until"]).filter(|t| *t > now.get()).map(hms);
         let aborts = s["aborts"].as_u64().filter(|a| *a > 0);
         view! {
@@ -206,7 +212,21 @@ fn job_card(
         }
     });
 
-    let (id_reset, id_skip, id_toggle) = (id.clone(), id.clone(), id.clone());
+    let (id_reset, id_skip, id_unskip, id_toggle) = (id.clone(), id.clone(), id.clone(), id.clone());
+    // Reset forgets the job's counts: two taps, as Stop.
+    let reset_armed = RwSignal::new(false);
+    let on_reset = move |_| {
+        if reset_armed.get_untracked() {
+            reset_armed.set(false);
+            ctl.control("reset_job", Some(&id_reset));
+        } else {
+            reset_armed.set(true);
+            wasm_bindgen_futures::spawn_local(async move {
+                gloo_timers::future::TimeoutFuture::new(3000).await;
+                reset_armed.try_set(false);
+            });
+        }
+    };
     let on_toggle = move |ev: web_sys::Event| {
         let on = event_target_checked(&ev);
         // The box shows the plan: it flips once the server echoes the save,
@@ -227,7 +247,7 @@ fn job_card(
     };
 
     view! {
-        <div class=move || if active.with(Option::is_some) {
+        <div class=move || if is_active() {
                  "rounded-lg border border-accent-cyan-dim bg-bg-elev-2 p-3 flex flex-col gap-1.5"
              } else if disabled {
                  "rounded-lg border border-border-base bg-bg-elev-2 p-3 flex flex-col gap-1.5 opacity-60"
@@ -235,7 +255,9 @@ fn job_card(
                  "rounded-lg border border-border-base bg-bg-elev-2 p-3 flex flex-col gap-1.5"
              }>
             <div class="flex items-center gap-2 min-w-0">
-                <input type="checkbox" class=CHECK title=tr.jsched_enabled
+                // Unticking the running job stops it; the run goes on.
+                <input type="checkbox" class=CHECK
+                       title=move || if is_active() { tr.jsched_enabled_active_hint } else { tr.jsched_enabled }
                        prop:checked=job.enabled on:change=on_toggle />
                 <span class="shrink-0 font-mono text-xs text-text-faint">{format!("#{}", i + 1)}</span>
                 <span class="flex-1 min-w-0 truncate font-semibold text-text-blue-bright">
@@ -261,10 +283,25 @@ fn job_card(
                 <button class="btn-icon text-text-muted" title=tr.jsched_edit_job
                         on:click=move |_| on_edit.run(i)>"\u{270e}"</button>
                 <span class="flex-1"></span>
-                <button class="btn btn-ghost btn--sm" title=tr.jsched_reset_hint
-                        on:click=move |_| ctl.control("reset_job", Some(&id_reset))>{tr.jsched_reset_job}</button>
-                <button class="btn btn-ghost btn--sm" title=tr.jsched_skip_hint
-                        on:click=move |_| ctl.control("skip_job", Some(&id_skip))>{tr.jsched_skip_job}</button>
+                <button class="btn btn-ghost btn--sm" disabled=is_active
+                        title=move || if is_active() { tr.jsched_reset_active } else { tr.jsched_reset_hint }
+                        on:click=on_reset>
+                    {move || if reset_armed.get() { tr.jsched_reset_confirm } else { tr.jsched_reset_job }}
+                </button>
+                // Skipped or aborted for the night: put it back, counts kept.
+                {move || if st.with(|s| s["status"].as_str() == Some("aborted")) {
+                    let id = id_unskip.clone();
+                    view! {
+                        <button class="btn btn-ghost btn--sm" title=tr.jsched_unskip_hint
+                                on:click=move |_| ctl.control("unskip", Some(&id))>{tr.jsched_unskip_job}</button>
+                    }.into_any()
+                } else {
+                    let id = id_skip.clone();
+                    view! {
+                        <button class="btn btn-ghost btn--sm" title=tr.jsched_skip_hint
+                                on:click=move |_| ctl.control("skip_job", Some(&id))>{tr.jsched_skip_job}</button>
+                    }.into_any()
+                }}
             </div>
         </div>
     }

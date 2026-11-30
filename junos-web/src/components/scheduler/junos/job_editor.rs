@@ -310,6 +310,10 @@ pub fn JobEditorSheet(
         view! { {none}{rest} }
     };
     let shown_id = Memo::new(move |_| plan.with(|p| d.id(p)));
+    // The edited job is the one the run is on.
+    let is_active = move || d.orig.with(|o| {
+        o.as_deref().is_some_and(|id| ctl.junos.state.with(|s| s["active"]["job"].as_str() == Some(id)))
+    });
 
     // Tonight's altitude, the minimum altitude and the horizon on it.
     let horizon = use_context::<crate::HorizonCtx>().map(|c| c.0);
@@ -373,6 +377,9 @@ pub fn JobEditorSheet(
                                    } />
                             <span class=LABEL>{move || tr().jsched_enabled}</span>
                         </label>
+                        <Show when=is_active>
+                            <span class="text-xs text-text-faint">{move || tr().jsched_enabled_active_hint}</span>
+                        </Show>
                     </div>
 
                     <Show when=move || d.light.get()>

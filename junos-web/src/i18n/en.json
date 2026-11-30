@@ -2182,5 +2182,10 @@
   "jsched_lib_empty": "No darks or bias in the folder.",
   "jsched_lib_hint": "One dark set per light exposure, gain, offset, binning and temperature, one bias set per gain, offset, binning and temperature. Flats are jobs of their own.",
   "jsched_lib_add_job": "Add a library job",
-  "jsched_lib_update_job": "Update the library job"
+  "jsched_lib_update_job": "Update the library job",
+  "jsched_reset_confirm": "Tap again to reset",
+  "jsched_reset_active": "The job is running: stop or skip it before resetting it",
+  "jsched_unskip_job": "Put back",
+  "jsched_unskip_hint": "Back in tonight's run, its counts kept",
+  "jsched_enabled_active_hint": "Unticking it stops this job; the run goes on with the others"
 }

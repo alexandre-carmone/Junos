@@ -2272,5 +2272,10 @@
   "jsched_lib_empty": "Aucun dark ni bias dans le dossier.",
   "jsched_lib_hint": "Une série de darks par pose, gain, offset, binning et température des lights, une série de bias par gain, offset, binning et température. Les flats sont des tâches à part.",
   "jsched_lib_add_job": "Ajouter une tâche bibliothèque",
-  "jsched_lib_update_job": "Mettre à jour la tâche bibliothèque"
+  "jsched_lib_update_job": "Mettre à jour la tâche bibliothèque",
+  "jsched_reset_confirm": "Toucher encore pour réinitialiser",
+  "jsched_reset_active": "Le travail est en cours : l'arrêter ou le passer avant de le réinitialiser",
+  "jsched_unskip_job": "Remettre",
+  "jsched_unskip_hint": "Le remettre dans la nuit, ses comptes conservés",
+  "jsched_enabled_active_hint": "Le décocher arrête ce travail ; la nuit continue avec les autres"
 }
