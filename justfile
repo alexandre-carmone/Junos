@@ -12,6 +12,17 @@ install: setup-tailwind
 run: build
     ./target/release/junos-server
 
+# The server dials junos-guider on its own. Extra args go to the guider,
+# e.g. `just guider --indi-host 10.0.0.7`; `just guider --sim` runs the gear
+# simulator (built with the `sim` feature) instead of INDI.
+# Build (release) and run junos-guider, beside a running `just run`.
+guider *args:
+    if [[ " {{args}} " == *" --sim "* ]]; then \
+        cargo run --release -p junos-guider --features sim -- {{args}}; \
+    else \
+        cargo build --release -p junos-guider && ./target/release/junos-guider {{args}}; \
+    fi
+
 # Full release build: trunk (wasm) + cargo (server).
 build: build-wasm build-server
 

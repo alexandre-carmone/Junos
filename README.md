@@ -169,6 +169,7 @@ just build        # release build only, no run
 just check        # fast typecheck of the crates
 just dev-wasm     # `trunk watch` for the frontend
 just dev-server   # `cargo run -p junos-server`
+just guider       # build and run junos-guider beside the server (`just guider --sim`: no INDI)
 just gen-cert     # regenerate the self-signed TLS cert in .certs/
 just arch-pkg     # build the Arch package locally (amd64 | arm64)
 just clean        # cargo clean + rm junos-web/dist

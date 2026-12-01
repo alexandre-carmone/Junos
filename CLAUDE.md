@@ -46,6 +46,7 @@ just check         # fast typecheck of the four crates (no codegen; the guider w
 just test          # cargo test -p junos-server, then -p junos-guider, then -p junos-sched
 just dev-wasm      # `trunk watch` in junos-web/
 just dev-server    # `cargo run -p junos-server`
+just guider        # release build + run junos-guider (args passed through; `--sim` builds the simulator)
 just clean         # cargo clean + rm junos-web/dist
 
 # Manual equivalents
